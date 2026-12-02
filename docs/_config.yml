@@ -8,6 +8,7 @@ logo: /assets/images/logo.svg
 image: /screenshot.png
 
 markdown: kramdown
+strict_front_matter: true
 kramdown:
   input: GFM
 

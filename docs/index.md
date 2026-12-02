@@ -32,7 +32,7 @@ features:
     details: Play locally, gapless and at up to 320 kbps, or control playback on a speaker, phone, or TV from the same window.
   - icon: 🎧
     title: Plays without Premium
-    details: Free and unconfirmed accounts use alternate local playback: third-party matches played locally, labelled by their real source, under your responsibility.
+    details: "Free and unconfirmed accounts use alternate local playback: third-party matches played locally, labelled by their real source, under your responsibility."
   - icon: 📚
     title: Library and search
     details: Browse playlists, Liked Songs, albums, artists, and podcasts. Search the catalogue and edit playlists you own.
