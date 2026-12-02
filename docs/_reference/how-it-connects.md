@@ -102,7 +102,9 @@ no playback request to Spotify.
   pinned build extracted on this computer, or a strictly newer one you
   installed) resolves the audio URL, racing Piped when one is set, and
   searches when the others find no match. Spotify tokens are never sent to an
-  alternate provider. yt-dlp is never downloaded at runtime. YouTube cookies
+  alternate provider. yt-dlp is never downloaded at runtime. Its YouTube
+  extractor can run Deno 2.3 or later from your PATH. Oxidify disables Deno's
+  update check and telemetry for that process. YouTube cookies
   added in Settings stay in the credentials directory; each yt-dlp run gets
   its own copy in an owner-only scratch folder, deleted when the run ends or,
   if the run is cut short, when alternate playback next starts. No other

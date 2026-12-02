@@ -88,7 +88,9 @@ That mode is not Spotify Connect, not Spotify audio, and not a way to bypass
 DRM. Oxidify does not ship a Piped instance. It does embed an official pinned
 yt-dlp build in each supported release binary, extracts it into the local state
 directory, and never downloads yt-dlp at runtime. A yt-dlp you installed is
-used only when its version is strictly newer than that pin. You are responsible
+used only when its version is strictly newer than that pin. Install
+[Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
+on your PATH for full YouTube format support through yt-dlp. You are responsible
 for provider endpoints, binaries, and terms. Podcasts are not supported. A weak match is never played; you
 can choose to skip to the next track instead. Playback starts as soon as the
 audio headers are in. An M4A file with metadata at the end may wait until download

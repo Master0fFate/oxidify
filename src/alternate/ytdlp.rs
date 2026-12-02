@@ -137,6 +137,8 @@ impl YtDlp {
             .env("TMP", &self.scratch_dir)
             .env("TEMP", &self.scratch_dir)
             .env("TMPDIR", &self.scratch_dir)
+            .env("DENO_NO_UPDATE_CHECK", "1")
+            .env_remove("OTEL_DENO")
             .args([
                 "--ignore-config",
                 "--no-update",
@@ -191,9 +193,16 @@ async fn capture(mut command: Command, timeout: Duration, with_cookies: bool) ->
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    let mut child_events = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())
+        .context("unable to monitor yt-dlp")?;
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command.spawn().context("unable to start yt-dlp")?;
     #[cfg(windows)]
-    let _tree = KillTree::adopt(&child);
+    let tree = KillTree::adopt(&child);
+    #[cfg(unix)]
+    let mut tree = KillTree(child.id().map(|id| id as libc::pid_t));
     let stdout = child
         .stdout
         .take()
@@ -238,14 +247,17 @@ async fn capture(mut command: Command, timeout: Duration, with_cookies: bool) ->
         tokio::try_join!(stdout, stderr)?;
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {
-        result = read => result?,
-        _ = tokio::time::sleep(timeout) => {
-            let _ = child.kill().await;
-            anyhow::bail!("yt-dlp timed out");
-        }
-    }
-    let status = child.wait().await.context("yt-dlp exit")?;
+    let wait = async {
+        #[cfg(unix)]
+        tree.wait_for_exit(&mut child_events).await?;
+        let status = child.wait().await.context("yt-dlp exit")?;
+        #[cfg(windows)]
+        drop(tree);
+        Ok::<_, anyhow::Error>(status)
+    };
+    let (_, status) = tokio::time::timeout(timeout, async { tokio::try_join!(read, wait) })
+        .await
+        .map_err(|_| anyhow!("yt-dlp timed out"))??;
     if !status.success() {
         let err = String::from_utf8_lossy(&err_buf);
         if err.contains("Sign in to confirm") && err.contains("not a bot") {
@@ -263,6 +275,65 @@ async fn capture(mut command: Command, timeout: Duration, with_cookies: bool) ->
         anyhow::bail!("yt-dlp failed: {detail}");
     }
     String::from_utf8(buf).context("yt-dlp output was not UTF-8")
+}
+
+#[cfg(unix)]
+struct KillTree(Option<libc::pid_t>);
+
+#[cfg(unix)]
+impl KillTree {
+    async fn wait_for_exit(&mut self, events: &mut tokio::signal::unix::Signal) -> Result<()> {
+        let pid = self.0.ok_or_else(|| anyhow!("yt-dlp process ID"))?;
+        loop {
+            let (result, exited) = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let result = libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                );
+                (result, result == 0 && info.si_pid() != 0)
+            };
+            if result == 0 {
+                if exited {
+                    self.terminate();
+                    return Ok(());
+                }
+            } else {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    self.0 = None;
+                }
+                return Err(error).context("yt-dlp exit");
+            }
+            if events.recv().await.is_none() {
+                anyhow::bail!("unable to monitor yt-dlp exit");
+            }
+        }
+    }
+
+    fn terminate(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let result = unsafe { libc::kill(-pid, libc::SIGKILL) };
+            if result != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    log::warn!("unable to terminate yt-dlp process group: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 
 #[cfg(windows)]

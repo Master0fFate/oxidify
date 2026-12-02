@@ -271,6 +271,8 @@ embed one official pinned `yt-dlp` executable, extract it into the local state
 directory, and never download it at runtime. A user-installed `yt-dlp` is used
 only when its version is strictly newer than the pin. Spotify tokens are never
 sent to those tools, and the result is not Spotify audio.
+Install [Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
+on your PATH for full YouTube format support through yt-dlp.
 If YouTube makes yt-dlp confirm it is not a bot, Settings → YouTube cookies
 takes a `cookies.txt` (Netscape format) exported from a browser signed in to
 YouTube: paste its path or drop the file on the Settings page. Only its
@@ -448,7 +450,9 @@ any time without signing you out.
   Views collect `Action`s while drawing and the app applies them afterwards.
 - `src/mpris.rs`: Linux media controls on a dedicated thread.
 
-Oxidify pins its Rust toolchain in `rust-toolchain.toml`; `cargo test`
+Oxidify pins its Rust toolchain in `rust-toolchain.toml`. CI and local
+development use `cargo gc` to keep recent build artifacts and reclaim older ones.
+`cargo gc test --all-features`
 covers the API models, dual-session routing, PKCE, the player state machine,
 and a headless render of every page, panel, and dialog.
 
@@ -456,7 +460,8 @@ To look at the interface without a Spotify account, build with the `demo`
 feature and start it with sample data:
 
 ```bash
-cargo run --features demo -- --demo --demo-page playlist:pl1 --demo-show queue
+cargo install --locked cargo-gc --version 0.2.0
+cargo gc run --features demo -- --demo --demo-page playlist:pl1 --demo-show queue
 ```
 
 Demo mode never writes settings. Add `--demo-show stress` on `playlist:pl1`
