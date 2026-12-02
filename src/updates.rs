@@ -340,7 +340,7 @@ async fn fetch_package(
 fn verify_download(asset: &Asset, size: u64, hasher: Sha256) -> Result<()> {
     ensure!(size == asset.size, "download is incomplete");
     ensure!(
-        format!("{:x}", hasher.finalize()) == asset.sha256,
+        crate::util::hex_lower(&hasher.finalize()) == asset.sha256,
         "download did not pass its SHA-256 check"
     );
     Ok(())
@@ -539,7 +539,7 @@ mod tests {
         let asset = Asset {
             name: "installer".into(),
             size: bytes.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: "9c0d294c05fc1d88d698034609bb81c0c69196327594e4c69d2915c80fd9850c".into(),
         };
         assert!(verify_download(&asset, asset.size, Sha256::new_with_prefix(bytes)).is_ok());
         assert!(verify_download(&asset, asset.size - 1, Sha256::new_with_prefix(bytes)).is_err());
