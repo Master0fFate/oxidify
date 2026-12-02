@@ -380,7 +380,6 @@ fn main() -> eframe::Result<()> {
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
-        asked: false,
     });
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(app)));
 
@@ -636,57 +635,45 @@ struct Shell {
 /// A screenshot the window still owes us.
 ///
 /// Cover art arrives over the network, so the capture waits for `due` before
-/// asking egui for the frame buffer. The image comes back as an input event
-/// on a later frame, which is where it gets written and the window closed.
+/// asking egui for the frame buffer.
 #[cfg(feature = "demo")]
 #[derive(Clone)]
 struct Shot {
     path: std::path::PathBuf,
     due: std::time::Instant,
-    asked: bool,
 }
 
 #[cfg(feature = "demo")]
 impl Shell {
     fn drive_shot(&mut self, ctx: &egui::Context) {
-        let Some(shot) = self.shot.as_mut() else {
+        let Some(shot) = self.shot.take() else {
             return;
         };
-
-        // Nothing here is driven by user input, so the frames have to be
-        // asked for: art still has to load and the request has to be issued.
-        ctx.request_repaint();
-
-        if !shot.asked && std::time::Instant::now() >= shot.due {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            shot.asked = true;
+        if let Some(wait) = shot.due.checked_duration_since(std::time::Instant::now())
+            && !wait.is_zero()
+        {
+            self.shot = Some(shot);
+            ctx.request_repaint_after(wait);
+            return;
         }
-
-        let image = ctx.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
+        let viewport = ctx.viewport_id();
+        let frame_ctx = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            let [width, height] = image.resolution().map(|pixels| pixels as u32);
+            let pixels = image
+                .pixels()
+                .iter()
+                .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+                .collect();
+            match image::RgbaImage::from_raw(width, height, pixels) {
+                Some(buffer) => match buffer.save(&shot.path) {
+                    Ok(()) => log::info!("wrote {}x{} to {}", width, height, shot.path.display()),
+                    Err(error) => log::error!("could not write {}: {error}", shot.path.display()),
+                },
+                None => log::error!("the frame buffer did not match {width}x{height}"),
+            }
+            frame_ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
         });
-        let Some(image) = image else {
-            return;
-        };
-
-        let [width, height] = [image.size[0] as u32, image.size[1] as u32];
-        let pixels: Vec<u8> = image
-            .pixels
-            .iter()
-            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
-            .collect();
-        match image::RgbaImage::from_raw(width, height, pixels) {
-            Some(buffer) => match buffer.save(&shot.path) {
-                Ok(()) => log::info!("wrote {}x{} to {}", width, height, shot.path.display()),
-                Err(error) => log::error!("could not write {}: {error}", shot.path.display()),
-            },
-            None => log::error!("the frame buffer did not match {width}x{height}"),
-        }
-        self.shot = None;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 

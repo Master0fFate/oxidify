@@ -415,8 +415,8 @@ mod tests {
     fn text_fields_keep_caret_arrows_but_other_focus_keeps_player_shortcuts() {
         with_app("caret", |app| {
             let ctx = egui::Context::default();
-            let field = egui::Id::new("caret-field");
-            let row = egui::Id::new("caret-row");
+            let field = egui::Id::unique("caret-field");
+            let row = egui::Id::unique("caret-row");
             let command = command_modifiers();
             let mut text = String::from("find this song");
             let end = text.chars().count();

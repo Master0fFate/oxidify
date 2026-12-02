@@ -958,7 +958,7 @@ mod tests {
             }
             assert_eq!(app.page(), &page);
         }
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("personal-web-app-help"), true));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("personal-web-app-help"), true));
         app.open(Page::Settings);
         for _ in 0..3 {
             frame(&ctx, &mut app);

@@ -26,6 +26,8 @@ use crate::resample::Resampler;
 
 /// The backend name Settings uses for this sink.
 pub const NAME: &str = "rodio";
+const OUTPUT_CHANNELS: rodio::ChannelCount = rodio::ChannelCount::new(NUM_CHANNELS as u16).unwrap();
+const OUTPUT_SAMPLE_RATE: rodio::SampleRate = rodio::SampleRate::new(SAMPLE_RATE).unwrap();
 
 /// Told about output failures, with a message fit for the interface.
 pub type ErrorHook = Arc<dyn Fn(String) + Send + Sync>;
@@ -53,7 +55,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 pub struct OutputControl {
-    slot: Arc<Mutex<Option<rodio::Sink>>>,
+    slot: Arc<Mutex<Option<rodio::Player>>>,
     reset: Arc<AtomicBool>,
     stale_processing: Arc<AtomicBool>,
 }
@@ -63,7 +65,7 @@ impl OutputControl {
         Self::default()
     }
 
-    fn attach(&self, sink: rodio::Sink) {
+    fn attach(&self, sink: rodio::Player) {
         *self.lock() = Some(sink);
     }
 
@@ -87,14 +89,14 @@ impl OutputControl {
     }
 
     fn replace(&self, mixer: &rodio::mixer::Mixer) {
-        self.attach(rodio::Sink::connect_new(mixer));
+        self.attach(rodio::Player::connect_new(mixer));
     }
 
-    fn with_sink<T>(&self, run: impl FnOnce(&rodio::Sink) -> T) -> Option<T> {
+    fn with_sink<T>(&self, run: impl FnOnce(&rodio::Player) -> T) -> Option<T> {
         self.lock().as_ref().map(run)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<rodio::Sink>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<rodio::Player>> {
         self.slot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -114,10 +116,10 @@ pub struct RodioSink {
 }
 
 struct Output {
-    stream: rodio::OutputStream,
+    stream: rodio::MixerDeviceSink,
     /// Set from the audio thread when the stream dies (device unplugged).
     failed: Arc<AtomicBool>,
-    sample_rate: u32,
+    sample_rate: rodio::SampleRate,
     resampler: Option<Resampler>,
     /// How much sound waits in rodio's queue, kept by the chunks themselves.
     queued: Arc<Queued>,
@@ -369,7 +371,7 @@ impl Sink for RodioSink {
         {
             self.control.replace(output.stream.mixer());
             output.resampler =
-                Resampler::new(SAMPLE_RATE, output.sample_rate, NUM_CHANNELS as usize);
+                Resampler::new(SAMPLE_RATE, output.sample_rate.get(), NUM_CHANNELS as usize);
             self.applied_volume = -1.0;
         }
         self.apply_volume();
@@ -384,18 +386,15 @@ impl Sink for RodioSink {
         };
         if !samples.is_empty() {
             let count = samples.len() as u64;
-            let buffer = rodio::buffer::SamplesBuffer::new(
-                NUM_CHANNELS as rodio::ChannelCount,
-                output.sample_rate as rodio::SampleRate,
-                samples,
-            );
+            let buffer =
+                rodio::buffer::SamplesBuffer::new(OUTPUT_CHANNELS, output.sample_rate, samples);
             let chunk = Chunk::new(buffer, count, &output.queued);
             self.control.with_sink(|sink| sink.append(chunk));
         }
         // Let rodio drain a little; without this the whole track would be
         // decoded into memory at once. A full queue sleeps until rodio has
         // played `REFILL` of it, then is topped up in one go.
-        let refill = u64::from(output.sample_rate)
+        let refill = u64::from(output.sample_rate.get())
             * u64::from(NUM_CHANNELS as u32)
             * REFILL.as_millis() as u64
             / 1_000;
@@ -457,9 +456,9 @@ enum OpenError {
     #[error("No audio output device was found. Connect or enable one, then press play again.")]
     NoDevice,
     #[error("Cannot list the audio devices: {0}")]
-    Devices(#[from] cpal::DevicesError),
+    Devices(#[from] cpal::Error),
     #[error("Cannot open the audio output: {0}")]
-    Stream(#[from] rodio::StreamError),
+    Stream(#[from] rodio::DeviceSinkError),
 }
 
 fn open_output(preferred: Option<&str>, control: &OutputControl) -> Result<Output, OpenError> {
@@ -468,7 +467,7 @@ fn open_output(preferred: Option<&str>, control: &OutputControl) -> Result<Outpu
         Some(name) => {
             let chosen = host
                 .output_devices()?
-                .find(|device| device.name().is_ok_and(|found| found == name));
+                .find(|device| device_matches_name(device, name));
             match chosen {
                 Some(device) => device,
                 None => {
@@ -481,25 +480,32 @@ fn open_output(preferred: Option<&str>, control: &OutputControl) -> Result<Outpu
     };
     log::info!(
         "audio output: {}",
-        device.name().unwrap_or_else(|_| "[unknown device]".into())
+        device
+            .description()
+            .as_ref()
+            .map(|description| description.name())
+            .unwrap_or("[unknown device]")
     );
 
     let failed = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&failed);
     // Spotify's native stereo 44.1 kHz first, so nothing is resampled; rodio
     // falls back to whatever the device does support.
-    let mut stream = rodio::OutputStreamBuilder::from_device(device)?
-        .with_channels(NUM_CHANNELS as rodio::ChannelCount)
-        .with_sample_rate(SAMPLE_RATE as rodio::SampleRate)
-        .with_error_callback(move |error: cpal::StreamError| {
+    let mut stream = rodio::DeviceSinkBuilder::from_device(device)?
+        .with_channels(OUTPUT_CHANNELS)
+        .with_sample_rate(OUTPUT_SAMPLE_RATE)
+        .with_error_callback(move |error| {
+            if error.kind() == cpal::ErrorKind::Xrun {
+                return;
+            }
             log::error!("audio stream error: {error}");
             flag.store(true, Ordering::Relaxed);
         })
-        .open_stream_or_fallback()?;
+        .open_sink_or_fallback()?;
     stream.log_on_drop(false);
     let sample_rate = stream.config().sample_rate();
-    let resampler = Resampler::new(SAMPLE_RATE, sample_rate, NUM_CHANNELS as usize);
-    control.attach(rodio::Sink::connect_new(stream.mixer()));
+    let resampler = Resampler::new(SAMPLE_RATE, sample_rate.get(), NUM_CHANNELS as usize);
+    control.attach(rodio::Player::connect_new(stream.mixer()));
     Ok(Output {
         stream,
         failed,
@@ -507,6 +513,21 @@ fn open_output(preferred: Option<&str>, control: &OutputControl) -> Result<Outpu
         resampler,
         queued: Queued::new(),
     })
+}
+
+fn device_matches_name(device: &cpal::Device, name: &str) -> bool {
+    let Ok(description) = device.description() else {
+        return false;
+    };
+    let matches = description.name() == name;
+    #[cfg(target_os = "linux")]
+    let matches = matches
+        || description.driver() == Some(name)
+        || description
+            .name()
+            .split_once(", ")
+            .is_some_and(|(card, _)| card == name);
+    matches
 }
 
 #[cfg(test)]
@@ -517,14 +538,14 @@ mod tests {
     #[test]
     fn discard_flags_the_queue_without_blocking() {
         let control = OutputControl::new();
-        let (sink, _guard) = rodio::Sink::new();
+        let (sink, _guard) = rodio::Player::new();
         control.attach(sink);
         let samples = vec![0.0f32; 4_410];
         for _ in 0..3 {
             control.with_sink(|sink| {
                 sink.append(rodio::buffer::SamplesBuffer::new(
-                    1,
-                    44_100,
+                    rodio::nz!(1),
+                    rodio::nz!(44_100),
                     samples.clone(),
                 ));
             });
@@ -533,10 +554,14 @@ mod tests {
         assert!(control.take_reset());
         assert!(!control.take_reset());
         control.detach();
-        let (fresh, _fresh_guard) = rodio::Sink::new();
+        let (fresh, _fresh_guard) = rodio::Player::new();
         control.attach(fresh);
         control.with_sink(|sink| {
-            sink.append(rodio::buffer::SamplesBuffer::new(1, 44_100, samples));
+            sink.append(rodio::buffer::SamplesBuffer::new(
+                rodio::nz!(1),
+                rodio::nz!(44_100),
+                samples,
+            ));
         });
         assert_eq!(control.with_sink(|sink| sink.len()), Some(1));
     }
@@ -547,7 +572,7 @@ mod tests {
         control.discard_queued();
         assert!(!control.take_reset());
         assert_eq!(control.with_sink(|sink| sink.len()), None);
-        let (sink, _guard) = rodio::Sink::new();
+        let (sink, _guard) = rodio::Player::new();
         control.attach(sink);
         control.detach();
         control.discard_queued();
@@ -585,7 +610,11 @@ mod tests {
     fn a_waiting_writer_wakes_once_the_queue_has_drained_enough() {
         let queued = Queued::new();
         let chunk = |samples: usize| {
-            let buffer = rodio::buffer::SamplesBuffer::new(2, 44_100, vec![0.0; samples]);
+            let buffer = rodio::buffer::SamplesBuffer::new(
+                rodio::nz!(2),
+                rodio::nz!(44_100),
+                vec![0.0; samples],
+            );
             Chunk::new(buffer, samples as u64, &queued)
         };
         let mut chunks: Vec<_> = (0..4).map(|_| chunk(10)).collect();

@@ -1,5 +1,7 @@
 //! The Home page.
 
+use std::collections::BinaryHeap;
+
 use egui::{Align, CornerRadius, Layout, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::{PlayableItem, Playlist, pick_image};
@@ -95,25 +97,21 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
             .rev()
             .map(|(rank, uri)| (uri.as_str(), rank))
             .collect();
-        let mut ordered: Vec<(usize, usize)> = playlists
-            .iter()
-            .enumerate()
-            .map(|(index, playlist)| {
-                (
-                    ranks
-                        .get(playlist.uri.as_str())
-                        .copied()
-                        .unwrap_or(usize::MAX),
-                    index,
-                )
-            })
-            .collect();
-        if ordered.len() > 7 {
-            ordered.select_nth_unstable(6);
-            ordered.truncate(7);
+        let mut candidates = playlists.iter().enumerate().map(|(index, playlist)| {
+            let rank = ranks
+                .get(playlist.uri.as_str())
+                .copied()
+                .unwrap_or(usize::MAX);
+            (rank, index)
+        });
+        let mut ordered: BinaryHeap<_> = candidates.by_ref().take(7).collect();
+        for candidate in candidates {
+            let mut last = ordered.peek_mut().unwrap();
+            if candidate < *last {
+                *last = candidate;
+            }
         }
-        ordered.sort_unstable();
-        for (_, index) in ordered {
+        for (_, index) in ordered.into_sorted_vec() {
             let playlist = &playlists[index];
             tiles.push(Tile {
                 image: pick_image(&playlist.images, 64).map(str::to_string),

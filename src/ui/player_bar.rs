@@ -21,7 +21,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     // One song's colour fades into the next's instead of jumping.
     let fill =
-        super::widgets::animate_color(ui.ctx(), egui::Id::new("player-bar-tint"), target, 0.6);
+        super::widgets::animate_color(ui.ctx(), egui::Id::unique("player-bar-tint"), target, 0.6);
     egui::Panel::bottom("player-bar")
         .exact_size(theme::PLAYER_BAR_HEIGHT)
         .resizable(false)
@@ -121,7 +121,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let cover_response = ui
         .interact(
             cover_rect,
-            egui::Id::new("now-playing-cover"),
+            egui::Id::unique("now-playing-cover"),
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -137,7 +137,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         );
         let expand = ui.interact(
             expand_rect,
-            egui::Id::new("now-playing-expand"),
+            egui::Id::unique("now-playing-expand"),
             Sense::click(),
         );
         let lifted = expand.hovered();
@@ -198,7 +198,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let text_rect = Rect::from_min_size(pos2(text_left, cy - band / 2.0), vec2(text_width, band));
     let info_response = ui.interact(
         text_rect,
-        egui::Id::new("now-playing-info"),
+        egui::Id::unique("now-playing-info"),
         Sense::click_and_drag(),
     );
     if !now.is_episode && info_response.drag_started_by(egui::PointerButton::Primary) {
@@ -532,7 +532,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     match thin_slider(
         &mut slider_ui,
         &palette,
-        egui::Id::new("seek-slider"),
+        egui::Id::unique("seek-slider"),
         fraction,
         slider_width,
     ) {
@@ -591,7 +591,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>) {
             thin_slider_with_scroll(
                 ui,
                 &palette,
-                egui::Id::new("volume-slider"),
+                egui::Id::unique("volume-slider"),
                 shown as f32 / 100.0,
                 slider_width,
                 true,
@@ -637,7 +637,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>) {
     if !adjustable {
         ui.interact(
             controls.response.rect,
-            egui::Id::new("volume-fixed"),
+            egui::Id::unique("volume-fixed"),
             egui::Sense::hover(),
         )
         .on_hover_text("This device's volume can't be changed from Oxidify");
@@ -664,7 +664,10 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>) {
         "Connect to a device",
     );
     ui.ctx().data_mut(|data| {
-        data.insert_temp(egui::Id::new(super::devices::BUTTON_RECT_ID), devices.rect)
+        data.insert_temp(
+            egui::Id::unique(super::devices::BUTTON_RECT_ID),
+            devices.rect,
+        )
     });
     if devices.clicked() {
         app.actions.push(Action::ToggleDevicesPopup);

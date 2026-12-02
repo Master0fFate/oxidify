@@ -29,7 +29,7 @@ pub fn show(app: &App, ui: &mut egui::Ui) {
             vec2(ctx.viewport_rect().width(), CAPTION_HEIGHT),
         );
         drag_strip(ui, strip, maximized);
-        egui::Area::new(Id::new("oxidify-window-caption"))
+        egui::Area::new(Id::unique("oxidify-window-caption"))
             .order(Order::Foreground)
             .fixed_pos(pos2(strip.right() - CAPTION_WIDTH, strip.top()))
             .show(&ctx, |ui| caption_buttons(ui, &palette, maximized));
@@ -51,7 +51,7 @@ pub fn caption_width(ctx: &egui::Context) -> f32 {
 fn drag_strip(ui: &mut egui::Ui, strip: Rect, maximized: bool) {
     let drag = ui.interact(
         strip,
-        Id::new("oxidify-titlebar-drag"),
+        Id::unique("oxidify-titlebar-drag"),
         Sense::click_and_drag(),
     );
     if drag.double_clicked_by(PointerButton::Primary) {
@@ -125,13 +125,13 @@ fn chrome_button(
     let response = ui
         .interact(
             rect,
-            Id::new(("oxidify-window-control", label)),
+            Id::unique(("oxidify-window-control", label)),
             Sense::click(),
         )
         .on_hover_text(label);
     // The label doubles as the widget's accessible name; the drawing
     // itself is glyphs, which a screen reader cannot read.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if response.hovered() {
         let fill = if destructive {
             Color32::from_rgb(0xc4, 0x2b, 0x3b)
@@ -161,7 +161,7 @@ fn resize_handles(ctx: &egui::Context) {
     for (index, (rect, direction)) in resize_regions(viewport, controls).into_iter().enumerate() {
         // One tiny foreground area per edge keeps the window resizable without
         // putting an invisible full-window interaction layer over the app.
-        egui::Area::new(Id::new(("oxidify-window-resize", index)))
+        egui::Area::new(Id::unique(("oxidify-window-resize", index)))
             .order(Order::Foreground)
             .fixed_pos(rect.min)
             .interactable(true)

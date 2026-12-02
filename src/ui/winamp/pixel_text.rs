@@ -132,7 +132,7 @@ impl PixelText {
                 self.lines.clear();
             }
             let image = self.rasterise(text);
-            let [width, height] = image.size;
+            let [width, height] = image.resolution();
             let texture =
                 ctx.load_texture(format!("pledit:{text}"), image, TextureOptions::NEAREST);
             self.lines.insert(
@@ -277,25 +277,25 @@ mod tests {
     fn a_line_is_ink_on_nothing_at_the_skin_size() {
         let mut text = PixelText::default();
         let image = text.rasterise("Bonobo - Rosewood");
-        assert!(image.size[1] >= SIZE_PX as usize && image.size[1] <= 2 * SIZE_PX as usize);
+        assert!((SIZE_PX as usize..=2 * SIZE_PX as usize).contains(&image.resolution()[1]));
         let ink = image
-            .pixels
+            .pixels()
             .iter()
             .filter(|pixel| **pixel == Color32::WHITE)
             .count();
         assert!(ink > 40, "only {ink} pixels of ink");
         assert!(
             image
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| *pixel == Color32::WHITE || *pixel == Color32::TRANSPARENT),
             "a pixel is neither ink nor nothing"
         );
         let blank = text.rasterise("");
-        assert_eq!(blank.size[0], 1);
+        assert_eq!(blank.resolution()[0], 1);
         assert!(
             blank
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| *pixel == Color32::TRANSPARENT)
         );
@@ -322,7 +322,7 @@ mod tests {
         let short = text.width("Otomo");
         let long = text.width("Khruangbin - Otomo");
         assert!(long > short && short > 0.0);
-        let drawn = text.rasterise("Khruangbin - Otomo").size[0] as f32;
+        let drawn = text.rasterise("Khruangbin - Otomo").resolution()[0] as f32;
         assert!(
             (drawn - long).abs() <= long * 0.15,
             "drawn {drawn}, measured {long}"

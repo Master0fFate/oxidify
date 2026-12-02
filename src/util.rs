@@ -286,7 +286,7 @@ pub fn greeting() -> &'static str {
 }
 
 fn local_hour() -> u8 {
-    jiff::Zoned::now().hour() as u8
+    jiff::ZonedDateTime::now().hour() as u8
 }
 
 /// Strips the HTML Spotify embeds in playlist descriptions.

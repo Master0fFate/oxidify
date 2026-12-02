@@ -2526,7 +2526,7 @@ impl App {
     /// period, the plays or the day change.
     pub fn stats_summary(&mut self) -> std::sync::Arc<crate::history::Summary> {
         let period = self.stats_period;
-        let today = jiff::Zoned::now().date();
+        let today = jiff::ZonedDateTime::now().date();
         if let Some((held, count, day, summary)) = &self.stats_cache
             && *held == period
             && *count == self.plays.len()

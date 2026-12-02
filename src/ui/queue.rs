@@ -102,7 +102,11 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
         pos2(column.left() - 4.0, column.top()),
         vec2(8.0, column.height()),
     );
-    let grip = ui.interact(strip, egui::Id::new("queue-column-resize"), Sense::drag());
+    let grip = ui.interact(
+        strip,
+        egui::Id::unique("queue-column-resize"),
+        Sense::drag(),
+    );
     if grip.hovered() || grip.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
         ui.painter().vline(

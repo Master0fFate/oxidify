@@ -5,11 +5,13 @@
 //! the rows. Folded, it is a rail of covers that still opens, plays, and
 //! takes drops.
 
+use std::collections::HashMap;
+
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::{Image, Playlist, pick_image};
 use crate::app::App;
-use crate::model::{Action, Dialog, DragEntry, DragTrack, Loadable, Page};
+use crate::model::{Action, Dialog, DragEntry, DragTrack, Loadable, Page, PagedList};
 use crate::theme::{self, Icon, Palette};
 
 const ROW_HEIGHT: f32 = 60.0;
@@ -49,9 +51,13 @@ enum Source {
 #[derive(Clone, Copy)]
 struct Slot {
     source: Source,
-    owned: bool,
-    pin: Option<usize>,
-    saved: Option<usize>,
+    pinned: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ShelfRank {
+    Pinned(usize),
+    Ordered(usize),
 }
 
 impl Slot {
@@ -64,6 +70,11 @@ impl Slot {
             Source::Playlist(index) => Some(index),
             _ => None,
         }
+    }
+
+    fn owned(&self, app: &App) -> bool {
+        self.playlist_index()
+            .is_some_and(|index| library_playlist(app, index).owned_by(app.user_id().unwrap_or("")))
     }
 }
 
@@ -93,7 +104,7 @@ fn slot_entry(app: &App, slot: Slot) -> Entry {
         uri: uri.to_string(),
         round: matches!(slot.source, Source::Artist(_)),
         liked: false,
-        owned: slot.owned,
+        owned: slot.owned(app),
         playlist_index: slot.playlist_index(),
     };
     match slot.source {
@@ -208,7 +219,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn filter_id() -> egui::Id {
-    egui::Id::new("sidebar-filter")
+    egui::Id::unique("sidebar-filter")
 }
 
 fn current_filter(ui: &egui::Ui) -> Filter {
@@ -246,7 +257,7 @@ fn library_title(ui: &mut egui::Ui, palette: &Palette) -> egui::Response {
         );
     }
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Collapse Your Library")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse Your Library")
     });
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -264,7 +275,7 @@ fn create_playlist(app: &mut App) {
 fn header(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let mut filter = current_filter(ui);
-    let show_search_id = egui::Id::new("sidebar-show-search");
+    let show_search_id = egui::Id::unique("sidebar-show-search");
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
         .unwrap_or(false);
@@ -319,7 +330,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         {
             show_search = !show_search;
             if show_search {
-                ui.memory_mut(|memory| memory.request_focus(egui::Id::new("sidebar-search")));
+                ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("sidebar-search")));
             } else {
                 app.library.filter.clear();
             }
@@ -338,7 +349,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         super::widgets::search_field(
             ui,
             &palette,
-            egui::Id::new("sidebar-search"),
+            egui::Id::unique("sidebar-search"),
             &mut app.library.filter,
             "Search in Your Library",
             ui.available_width() - 4.0,
@@ -351,7 +362,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
 /// the other, and switches the rows between the two densities.
 fn order_menu(app: &mut App, ui: &mut egui::Ui, filter: Filter) {
     let palette = app.palette;
-    let custom = filter == Filter::Playlists && !app.settings.sidebar_order.is_empty();
+    let custom = custom_playlist_order(app, filter);
     let label = if custom { "Custom order" } else { "Recents" };
     let galley =
         ui.painter()
@@ -478,170 +489,158 @@ fn rail_header(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(6.0);
 }
 
-fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
-    let palette = app.palette;
-    let filter = current_filter(ui);
+fn custom_playlist_order(app: &App, filter: Filter) -> bool {
+    filter == Filter::Playlists && !app.settings.sidebar_order.is_empty()
+}
 
-    // Make sure the selected shelf is loading.
-    match filter {
-        Filter::Playlists => {}
-        Filter::Albums => {
-            if !app.library.albums.loaded_once && !app.library.albums.loading {
-                app.actions.push(Action::LoadMore(Page::Albums));
-            }
-        }
-        Filter::Artists => {
-            if !app.library.artists.loaded_once && !app.library.artists.loading {
-                app.actions.push(Action::LoadMore(Page::Artists));
-            }
-        }
-        Filter::Podcasts => {
-            if !app.library.shows.loaded_once && !app.library.shows.loading {
-                app.actions.push(Action::LoadMore(Page::Podcasts));
-            }
-        }
-    }
-
-    let needle = if collapsed {
-        String::new()
-    } else {
-        app.library.filter.trim().to_lowercase()
+fn ordered_slots(app: &App, filter: Filter, needle: &str) -> (Vec<Slot>, usize, usize) {
+    // Pinned entries sit on top, in the order they were pinned; Liked
+    // Songs stays above them, and everyone else keeps their order. Once
+    // the playlists shelf has an order of its own, that order wins there:
+    // rows sit where they were dropped, and playlists the saved order has
+    // not met yet, the newly created and followed, wait at the top.
+    let custom_order = custom_playlist_order(app, filter);
+    // Recently played first, the way Spotify orders its own
+    // sidebar; the rest keep the library's order. The ranks
+    // are looked up once each: searching the recents for
+    // every comparison made a large library slow to scroll.
+    let order: &[String] = match filter {
+        Filter::Playlists if custom_order => &app.settings.sidebar_order,
+        Filter::Playlists => &app.recent_contexts,
+        _ => &[],
     };
-    let user_id = app.user_id().unwrap_or("");
-    let pinned = rank_of(&app.settings.pinned_contexts);
-    let saved = rank_of(&app.settings.sidebar_order);
-    let slot = |source: Source, uri: &str, owned: bool| Slot {
-        source,
-        owned,
-        pin: pinned.get(uri).copied(),
-        saved: saved.get(uri).copied(),
-    };
+    let pins = &app.settings.pinned_contexts;
+    let ranks = shelf_ranks(pins, order);
+    let liked = (filter == Filter::Playlists
+        && (needle.is_empty() || "liked songs".contains(needle)))
+    .then_some(Slot {
+        source: Source::Liked,
+        pinned: false,
+    });
     let mut slots: Vec<Slot> = Vec::new();
-    let mut loading = false;
-    let mut error: Option<String> = None;
-    let mut more_page: Option<Page> = None;
+    let mut ranked = Vec::with_capacity(ranks.len());
+    let mut pinned_rows = 0;
+    let mut push_slot = |source, uri: &str| {
+        if let Some(&rank) = ranks.get(uri) {
+            let pinned = matches!(rank, ShelfRank::Pinned(_));
+            pinned_rows += usize::from(pinned);
+            ranked.push((rank, Slot { source, pinned }));
+        } else {
+            slots.push(Slot {
+                source,
+                pinned: false,
+            });
+        }
+    };
     match filter {
         Filter::Playlists => {
-            if needle.is_empty() || "liked songs".contains(&needle) {
-                slots.push(Slot {
-                    source: Source::Liked,
-                    owned: false,
-                    pin: None,
-                    saved: None,
-                });
-            }
-            match &app.library.playlists {
-                Loadable::Loaded(playlists) => {
-                    // Recently played first, the way Spotify orders its own
-                    // sidebar; the rest keep the library's order. The ranks
-                    // are looked up once each: searching the recents for
-                    // every comparison made a large library slow to scroll.
-                    let recent = rank_of(&app.recent_contexts);
-                    let mut ranked: Vec<(usize, usize)> = Vec::new();
-                    let mut ordered: Vec<usize> = Vec::with_capacity(playlists.len());
-                    for (index, playlist) in playlists.iter().enumerate() {
-                        match recent.get(playlist.uri.as_str()) {
-                            Some(&rank) => ranked.push((rank, index)),
-                            None => ordered.push(index),
-                        }
+            if let Some(playlists) = app.library.playlists.get() {
+                for (index, playlist) in playlists.iter().enumerate() {
+                    if !needle.is_empty() && !playlist.name.to_lowercase().contains(needle) {
+                        continue;
                     }
-                    ranked.sort_unstable();
-                    ordered.splice(0..0, ranked.into_iter().map(|(_, index)| index));
-                    for index in ordered {
-                        let playlist = &playlists[index];
-                        if !needle.is_empty() && !playlist.name.to_lowercase().contains(&needle) {
-                            continue;
-                        }
-                        slots.push(slot(
-                            Source::Playlist(index),
-                            &playlist.uri,
-                            playlist.owned_by(user_id),
-                        ));
-                    }
+                    push_slot(Source::Playlist(index), &playlist.uri);
                 }
-                Loadable::Loading | Loadable::NotLoaded => loading = true,
-                Loadable::Failed(message) => error = Some(message.clone()),
             }
         }
         Filter::Albums => {
             for (index, saved) in app.library.albums.items.iter().enumerate() {
                 let album = &saved.album;
                 if !needle.is_empty()
-                    && !album.name.to_lowercase().contains(&needle)
+                    && !album.name.to_lowercase().contains(needle)
                     && !album
                         .artists
                         .iter()
-                        .any(|a| a.name.to_lowercase().contains(&needle))
+                        .any(|a| a.name.to_lowercase().contains(needle))
                 {
                     continue;
                 }
-                slots.push(slot(Source::Album(index), &album.uri, false));
-            }
-            loading = app.library.albums.loading && app.library.albums.items.is_empty();
-            error = app.library.albums.error.clone();
-            if app.library.albums.can_load_more() {
-                more_page = Some(Page::Albums);
+                push_slot(Source::Album(index), &album.uri);
             }
         }
         Filter::Artists => {
             for (index, artist) in app.library.artists.items.iter().enumerate() {
-                if !needle.is_empty() && !artist.name.to_lowercase().contains(&needle) {
+                if !needle.is_empty() && !artist.name.to_lowercase().contains(needle) {
                     continue;
                 }
-                slots.push(slot(Source::Artist(index), &artist.uri, false));
-            }
-            loading = app.library.artists.loading && app.library.artists.items.is_empty();
-            error = app.library.artists.error.clone();
-            if app.library.artists.can_load_more() {
-                more_page = Some(Page::Artists);
+                push_slot(Source::Artist(index), &artist.uri);
             }
         }
         Filter::Podcasts => {
             for (index, saved) in app.library.shows.items.iter().enumerate() {
                 let show = &saved.show;
-                if !needle.is_empty() && !show.name.to_lowercase().contains(&needle) {
+                if !needle.is_empty() && !show.name.to_lowercase().contains(needle) {
                     continue;
                 }
-                slots.push(slot(Source::Show(index), &show.uri, false));
-            }
-            loading = app.library.shows.loading && app.library.shows.items.is_empty();
-            error = app.library.shows.error.clone();
-            if app.library.shows.can_load_more() {
-                more_page = Some(Page::Podcasts);
+                push_slot(Source::Show(index), &show.uri);
             }
         }
     }
 
-    // Pinned entries sit on top, in the order they were pinned; Liked
-    // Songs stays above them, and everyone else keeps their order. Once
-    // the playlists shelf has an order of its own, that order wins there:
-    // rows sit where they were dropped, and playlists the saved order has
-    // not met yet, the newly created and followed, wait at the top.
-    let custom_order = filter == Filter::Playlists && !app.settings.sidebar_order.is_empty();
     // Pins are pins, whatever orders the rest: Liked Songs, then the
     // pinned block, then everyone else by the listener's own order or,
     // failing one, by recency.
-    slots.sort_by_key(|slot| {
-        if slot.liked() {
-            (0, 0)
-        } else {
-            match slot.pin {
-                None if custom_order => match slot.saved {
-                    Some(rank) => (3, rank),
-                    None => (2, slot.playlist_index().unwrap_or(0)),
-                },
-                None => (2, 0),
-                Some(rank) => (1, rank),
-            }
-        }
-    });
+    ranked.sort_by_key(|(key, _)| *key);
+    let front = if custom_order {
+        pinned_rows
+    } else {
+        ranked.len()
+    };
+    let mut ranked = ranked.into_iter().map(|(_, slot)| slot);
     // The zones a dragged row can land in: everything sits below Liked
     // Songs, and the pinned entries form one block right after it.
-    let liked_rows = slots.iter().take_while(|slot| slot.liked()).count();
-    let pinned_rows = slots
-        .iter()
-        .filter(|slot| !slot.liked() && slot.pin.is_some())
-        .count();
+    let liked_rows = usize::from(liked.is_some());
+    slots.splice(0..0, liked.into_iter().chain(ranked.by_ref().take(front)));
+    slots.extend(ranked);
+    (slots, liked_rows, pinned_rows)
+}
+
+fn paged_shelf<T>(
+    list: &PagedList<T>,
+    page: Page,
+    actions: &mut Vec<Action>,
+) -> (bool, Option<String>, Option<Page>) {
+    // Make sure the selected shelf is loading.
+    if !list.loaded_once && !list.loading {
+        actions.push(Action::LoadMore(page.clone()));
+    }
+    (
+        list.loading && list.items.is_empty(),
+        list.error.clone(),
+        list.can_load_more().then_some(page),
+    )
+}
+
+fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
+    let palette = app.palette;
+    let filter = current_filter(ui);
+    let needle = if collapsed {
+        String::new()
+    } else {
+        app.library.filter.trim().to_lowercase()
+    };
+    let (slots, liked_rows, pinned_rows) = ordered_slots(app, filter, &needle);
+    let custom_order = custom_playlist_order(app, filter);
+    let (loading, error, more_page) = match filter {
+        Filter::Playlists => match &app.library.playlists {
+            Loadable::Loaded(_) => (false, None, None),
+            Loadable::Loading | Loadable::NotLoaded => (true, None, None),
+            Loadable::Failed(message) => (false, Some(message.clone()), None),
+        },
+        Filter::Albums => paged_shelf(&app.library.albums, Page::Albums, &mut app.actions),
+        Filter::Artists => {
+            let artists = &app.library.artists;
+            if !artists.loaded_once && !artists.loading {
+                app.actions.push(Action::LoadMore(Page::Artists));
+            }
+            (
+                artists.loading && artists.items.is_empty(),
+                artists.error.clone(),
+                artists.can_load_more().then_some(Page::Artists),
+            )
+        }
+        Filter::Podcasts => paged_shelf(&app.library.shows, Page::Podcasts, &mut app.actions),
+    };
     let playing_context = app.playing_context_uri();
     let context_playing = app.believed_playing();
     let current_page = app.page().clone();
@@ -717,7 +716,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                 .map(|pos| ((pos.y - list_top) / row_height).floor())
                 .filter(|row| *row >= 0.0 && *row < slots.len() as f32)
                 .map(|row| row as usize)
-                .filter(|row| slots[*row].liked() || slots[*row].owned);
+                .filter(|row| slots[*row].liked() || slots[*row].owned(app));
             // A sidebar row in hand lands between rows: the slot nearest
             // the pointer, never above Liked Songs.
             let reordering = egui::DragAndDrop::has_payload_of_type::<DragEntry>(ui.ctx());
@@ -733,7 +732,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                 let playing = context_playing
                     && !entry.uri.is_empty()
                     && playing_context.as_deref() == Some(entry.uri.as_str());
-                let pinned = slots[index].pin.is_some();
+                let pinned = slots[index].pinned;
                 let (rect, response) = ui.allocate_exact_size(
                     vec2(ui.available_width(), row_height),
                     Sense::click_and_drag(),
@@ -759,7 +758,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                 // would land in. Each row keeps one animated offset, which
                 // also eases everything back after the drag ends.
                 let shift = ui.ctx().animate_value_with_time(
-                    ui.id().with(("drop-shift", index)),
+                    ui.scope_id().with(("drop-shift", index)),
                     if let Some(slot) = reorder_slot {
                         if index < slot { -4.0 } else { 4.0 }
                     } else {
@@ -888,7 +887,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                     let play_response = can_play.then(|| {
                         ui.interact(
                             cover_rect,
-                            ui.id().with(("sidebar-play", index)),
+                            ui.scope_id().with(("sidebar-play", index)),
                             Sense::click(),
                         )
                     });
@@ -1120,7 +1119,7 @@ fn grid_tiles(
             let cover_rect = Rect::from_min_size(pos2(left, band.top()), Vec2::splat(tile));
             let response = ui.interact(
                 tile_rect,
-                ui.id().with(("library-tile", index)),
+                ui.scope_id().with(("library-tile", index)),
                 Sense::click(),
             );
             let hovered = response.hovered();
@@ -1192,7 +1191,7 @@ fn grid_tiles(
                     Icon::Volume2
                         .image(palette.accent, 14.0)
                         .paint_at(ui, Rect::from_center_size(badge, Vec2::splat(14.0)));
-                } else if slot.pin.is_some() {
+                } else if slot.pinned {
                     let badge = pos2(cover_rect.right() - 11.0, cover_rect.top() + 11.0);
                     ui.painter().circle_filled(badge, 9.0, palette.panel);
                     Icon::Pin
@@ -1305,41 +1304,29 @@ fn drop_playlist_row(
 /// then recency. The saved order is rewritten from this, so it covers
 /// the whole library rather than the rows that happened to be visible.
 fn full_playlist_order(app: &App) -> Vec<String> {
-    let Some(playlists) = app.library.playlists.get() else {
-        return Vec::new();
-    };
-    let mut ordered: Vec<_> = playlists.iter().enumerate().collect();
-    let pins = rank_of(&app.settings.pinned_contexts);
-    if app.settings.sidebar_order.is_empty() {
-        let recents = rank_of(&app.recent_contexts);
-        let recent = |uri: &str| recents.get(uri).copied().unwrap_or(usize::MAX);
-        let pinned = |uri: &str| pins.get(uri).copied();
-        ordered.sort_by_cached_key(|(index, playlist)| match pinned(&playlist.uri) {
-            Some(rank) => (0, rank, 0),
-            None => (1, recent(&playlist.uri), *index),
-        });
-    } else {
-        let saved_order = rank_of(&app.settings.sidebar_order);
-        let saved = |uri: &str| saved_order.get(uri).copied();
-        ordered.sort_by_cached_key(|(index, playlist)| match saved(&playlist.uri) {
-            Some(rank) => (1, rank, 0),
-            None => (0, *index, 0),
-        });
-    }
-    ordered
+    let (slots, _, _) = ordered_slots(app, Filter::Playlists, "");
+    slots
         .into_iter()
-        .map(|(_, playlist)| playlist.uri.clone())
         // Pins live in their own list; the saved order holds the rest.
-        .filter(|uri| !pins.contains_key(uri.as_str()))
+        .filter(|slot| !slot.pinned)
+        .filter_map(|slot| slot.playlist_index())
+        .map(|index| library_playlist(app, index).uri.clone())
         .collect()
 }
 
 /// Each uri's place in an ordered list, for lookups while sorting: the
 /// first occurrence counts, as `position` did.
-fn rank_of(order: &[String]) -> std::collections::HashMap<&str, usize> {
-    let mut ranks = std::collections::HashMap::with_capacity(order.len());
+fn shelf_ranks<'a>(pins: &'a [String], order: &'a [String]) -> HashMap<&'a str, ShelfRank> {
+    let mut ranks = HashMap::with_capacity(pins.len() + order.len());
+    for (index, uri) in pins.iter().enumerate() {
+        ranks
+            .entry(uri.as_str())
+            .or_insert(ShelfRank::Pinned(index));
+    }
     for (index, uri) in order.iter().enumerate() {
-        ranks.entry(uri.as_str()).or_insert(index);
+        ranks
+            .entry(uri.as_str())
+            .or_insert(ShelfRank::Ordered(index));
     }
     ranks
 }
@@ -1385,23 +1372,22 @@ fn drop_row(
 /// with a white heart, whatever the accent. The gradient is a two-by-two
 /// texture the GPU interpolates, so it takes the tile's rounded corners.
 pub fn liked_cover(ui: &egui::Ui, rect: Rect, radius: f32) {
-    let id = egui::Id::new("liked-songs-gradient");
+    let id = egui::Id::unique("liked-songs-gradient");
     // Loading a texture takes the context's own lock, so the data store is
     // released before it; holding both at once deadlocks.
     let cached = ui
         .ctx()
         .data(|data| data.get_temp::<egui::TextureHandle>(id));
     let texture = cached.unwrap_or_else(|| {
-        let image = egui::ColorImage {
-            size: [2, 2],
-            source_size: egui::vec2(2.0, 2.0),
-            pixels: vec![
+        let image = egui::ColorImage::new(
+            [2, 2],
+            vec![
                 egui::Color32::from_rgb(0x45, 0x0a, 0xf5),
                 egui::Color32::from_rgb(0x7a, 0x5c, 0xe8),
                 egui::Color32::from_rgb(0x7a, 0x5c, 0xe8),
                 egui::Color32::from_rgb(0xc4, 0xef, 0xd9),
             ],
-        };
+        );
         let handle =
             ui.ctx()
                 .load_texture("liked-songs-gradient", image, egui::TextureOptions::LINEAR);

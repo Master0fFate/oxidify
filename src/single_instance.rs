@@ -12,12 +12,6 @@
 //! MPRIS `Raise` method it already implements, which is also what a desktop's
 //! own "jump to the running player" gesture calls.
 //!
-//! This uses zbus's blocking API deliberately. Both of zbus's executors are
-//! compiled in here (the tray brings async-io, MPRIS brings tokio), so an
-//! async connection awaited from an arbitrary runtime is not guaranteed to be
-//! driven. The blocking API owns that problem, and a check that runs once
-//! before the window exists has no reason to be asynchronous anyway.
-//!
 //! Linux needs none of this: MPRIS already gives `playerctl` the same verbs,
 //! so the D-Bus name stays a pure instance guard there.
 //!
@@ -88,7 +82,7 @@ pub enum ControlCommand {
 /// gives that up.
 pub struct Guard {
     #[cfg(target_os = "linux")]
-    _connection: Option<mpris_server::zbus::blocking::Connection>,
+    _connection: Option<mpris_server::zbus::Connection>,
     /// Filled by control clients, drained by the app every frame. On Linux
     /// the same requests arrive through MPRIS instead and this stays empty.
     commands: std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>,
@@ -738,7 +732,12 @@ fn read_line(stream: &mut impl ControlStream) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub fn acquire(_waker: &crate::backend::Waker) -> Outcome {
-    use mpris_server::zbus::blocking::Connection;
+    mpris_server::zbus::block_on(acquire_on_bus())
+}
+
+#[cfg(target_os = "linux")]
+async fn acquire_on_bus() -> Outcome {
+    use mpris_server::zbus::Connection;
     use mpris_server::zbus::fdo::{RequestNameFlags, RequestNameReply};
 
     let guard = |connection: Option<Connection>| Guard {
@@ -748,7 +747,7 @@ pub fn acquire(_waker: &crate::backend::Waker) -> Outcome {
         devices: std::sync::Arc::new(std::sync::Mutex::new(NO_DEVICES.to_owned())),
     };
 
-    let connection = match Connection::session() {
+    let connection = match Connection::session().await {
         Ok(connection) => connection,
         Err(error) => {
             // No session bus at all: nothing to coordinate through, so run.
@@ -760,12 +759,15 @@ pub fn acquire(_waker: &crate::backend::Waker) -> Outcome {
     // Holding the name is how this process says it is the one running.
     // zbus reports a name another peer already owns as `NameTaken` rather
     // than as a reply, so that error is the ordinary second-launch path.
-    match connection.request_name_with_flags(INSTANCE_NAME, RequestNameFlags::DoNotQueue.into()) {
+    match connection
+        .request_name_with_flags(INSTANCE_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await
+    {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             Outcome::Only(guard(Some(connection)))
         }
         Ok(_) | Err(mpris_server::zbus::Error::NameTaken) => {
-            if !raise_running_instance(&connection) {
+            if !raise_running_instance(&connection).await {
                 log::warn!(
                     "Oxidify is already running but did not answer; not starting a second copy"
                 );
@@ -782,18 +784,20 @@ pub fn acquire(_waker: &crate::backend::Waker) -> Outcome {
 /// Asks the running instance to show its window, retrying briefly because it
 /// may still be registering MPRIS when this launch arrives.
 #[cfg(target_os = "linux")]
-fn raise_running_instance(connection: &mpris_server::zbus::blocking::Connection) -> bool {
+async fn raise_running_instance(connection: &mpris_server::zbus::Connection) -> bool {
     for attempt in 0..10 {
         if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         }
-        let raised = connection.call_method(
-            Some(MPRIS_NAME),
-            "/org/mpris/MediaPlayer2",
-            Some("org.mpris.MediaPlayer2"),
-            "Raise",
-            &(),
-        );
+        let raised = connection
+            .call_method(
+                Some(MPRIS_NAME),
+                "/org/mpris/MediaPlayer2",
+                Some("org.mpris.MediaPlayer2"),
+                "Raise",
+                &(),
+            )
+            .await;
         if raised.is_ok() {
             return true;
         }

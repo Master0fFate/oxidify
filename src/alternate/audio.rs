@@ -39,7 +39,7 @@ impl<S: Source<Item = f32>> Equalized<S> {
     }
 
     fn refill(&mut self) {
-        let format = (self.inner.channels(), self.inner.sample_rate());
+        let format = (self.inner.channels().get(), self.inner.sample_rate().get());
         if self.processor.is_none() || self.format != format {
             self.format = format;
             self.processor = Some(crate::eq::Processor::for_format(
@@ -80,11 +80,11 @@ impl<S: Source<Item = f32>> Source for Equalized<S> {
         None
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.inner.sample_rate()
     }
 
@@ -208,8 +208,8 @@ impl AudioOutput for NullOutput {
 }
 
 pub struct DirectRodioOutput {
-    stream: rodio::OutputStream,
-    sink: rodio::Sink,
+    stream: rodio::MixerDeviceSink,
+    sink: rodio::Player,
     decode: Option<DecodeHandle>,
     lost: Arc<AtomicBool>,
     volume: f32,
@@ -230,19 +230,17 @@ impl DirectRodioOutput {
         })
     }
 
-    fn open_pair(
-        lost: Arc<AtomicBool>,
-    ) -> Result<(rodio::OutputStream, rodio::Sink), anyhow::Error> {
-        let flag = Arc::clone(&lost);
-        let stream = rodio::OutputStreamBuilder::from_default_device()
-            .map_err(|error| anyhow!("{error}"))?
+    fn open_pair(lost: Arc<AtomicBool>) -> Result<(rodio::MixerDeviceSink, rodio::Player)> {
+        let stream = rodio::DeviceSinkBuilder::from_default_device()?
             .with_error_callback(move |error| {
+                if error.kind() == cpal::ErrorKind::Xrun {
+                    return;
+                }
                 log::warn!("audio stream error: {error}");
-                flag.store(true, Ordering::SeqCst);
+                lost.store(true, Ordering::SeqCst);
             })
-            .open_stream_or_fallback()
-            .map_err(|error| anyhow!("{error}"))?;
-        let sink = rodio::Sink::connect_new(stream.mixer());
+            .open_sink_or_fallback()?;
+        let sink = rodio::Player::connect_new(stream.mixer());
         Ok((stream, sink))
     }
 }

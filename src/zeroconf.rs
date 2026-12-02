@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use aes::cipher::{BlockEncrypt, KeyInit, KeyIvInit, StreamCipher};
+use aes::cipher::{BlockCipherEncrypt, KeyInit, KeyIvInit, StreamCipher};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -276,8 +276,8 @@ fn login_blob(
     blob.push(padding as u8 + 1);
     // Spotify's own obfuscation pass over the padded blob.
     let length = blob.len();
-    for index in (0..=length.saturating_sub(0x11)).rev() {
-        blob[length - index - 1] ^= blob[length - index - 0x11];
+    for index in 16..length {
+        blob[index] ^= blob[index - 16];
     }
 
     let secret = Sha1::digest(receiver_device_id.as_bytes());
@@ -288,25 +288,24 @@ fn login_blob(
         0x100,
         &mut derived,
     );
-    let mut blob_key = Sha1::digest(derived).to_vec();
-    blob_key.extend_from_slice(&[0, 0, 0, 20]);
+    let mut blob_key = [0; 24];
+    blob_key[..20].copy_from_slice(&Sha1::digest(derived));
+    blob_key[23] = 20;
 
     // AES-192-ECB, because the key is the 20-byte digest plus its length.
     let cipher = aes::Aes192::new_from_slice(&blob_key)
         .map_err(|_| anyhow!("could not prepare the credential cipher"))?;
-    let mut encrypted_blob = blob.clone();
-    let (blocks, _) = encrypted_blob.as_chunks_mut::<16>();
+    let (blocks, _) = blob.as_chunks_mut::<16>();
     for block in blocks {
         cipher.encrypt_block(block.into());
     }
-    let encoded_blob = BASE64.encode(&encrypted_blob);
+    let encoded_blob = BASE64.encode(&blob);
 
     let keys = DhLocalKeys::random(&mut rand::rng());
     let shared = keys.shared_secret(&remote_key);
     let base_key = &Sha1::digest(&shared)[..16];
     let encryption_key = {
-        let mut mac =
-            <HmacSha1 as Mac>::new_from_slice(base_key).expect("HMAC accepts any key length");
+        let mut mac = HmacSha1::new_from_slice(base_key).expect("HMAC accepts any key length");
         mac.update(b"encryption");
         mac.finalize().into_bytes()
     };
@@ -317,13 +316,11 @@ fn login_blob(
 
     let checksum = {
         let checksum_key = {
-            let mut mac =
-                <HmacSha1 as Mac>::new_from_slice(base_key).expect("HMAC accepts any key length");
+            let mut mac = HmacSha1::new_from_slice(base_key).expect("HMAC accepts any key length");
             mac.update(b"checksum");
             mac.finalize().into_bytes()
         };
-        let mut mac =
-            <HmacSha1 as Mac>::new_from_slice(&checksum_key).expect("HMAC accepts any key length");
+        let mut mac = HmacSha1::new_from_slice(&checksum_key).expect("HMAC accepts any key length");
         mac.update(&encrypted);
         mac.finalize().into_bytes()
     };

@@ -379,12 +379,14 @@ impl Source for PcmSource {
         None
     }
 
-    fn channels(&self) -> u16 {
-        self.state.channels.load(Ordering::SeqCst).max(1)
+    fn channels(&self) -> rodio::ChannelCount {
+        rodio::ChannelCount::new(self.state.channels.load(Ordering::SeqCst))
+            .unwrap_or(rodio::ChannelCount::MIN)
     }
 
-    fn sample_rate(&self) -> u32 {
-        self.state.sample_rate.load(Ordering::SeqCst).max(1)
+    fn sample_rate(&self) -> rodio::SampleRate {
+        rodio::SampleRate::new(self.state.sample_rate.load(Ordering::SeqCst))
+            .unwrap_or(rodio::SampleRate::MIN)
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -398,7 +400,7 @@ impl Source for PcmSource {
             self.state.phase.load(Ordering::SeqCst),
             PHASE_FAILED | PHASE_CANCEL
         ) {
-            return Err(SeekError::Other(Box::new(std::io::Error::other(
+            return Err(SeekError::Other(Arc::new(std::io::Error::other(
                 "Audio decoder stopped.",
             ))));
         }
@@ -409,7 +411,7 @@ impl Source for PcmSource {
         self.buf.clear();
         self.idx = 0;
         self.cmd.send(DecodeCmd::Seek).map_err(|_| {
-            SeekError::Other(Box::new(std::io::Error::other("Audio decoder stopped.")))
+            SeekError::Other(Arc::new(std::io::Error::other("Audio decoder stopped.")))
         })?;
         self.audio.abandon_reads();
         Ok(())
@@ -546,8 +548,8 @@ fn decode_loop(
                 continue;
             }
         };
-        let channels = decoder.channels();
-        let rate = decoder.sample_rate();
+        let channels = decoder.channels().get();
+        let rate = decoder.sample_rate().get();
         // The matched recording is rarely exactly as long as Spotify's;
         // the bar and its seeks follow this length once it is known.
         state.note_duration(decoder.total_duration());

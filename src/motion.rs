@@ -45,7 +45,7 @@ pub fn apply(ctx: &egui::Context, reduced: bool) {
 }
 
 fn reduced_id() -> egui::Id {
-    egui::Id::new("oxidify-reduced-motion")
+    egui::Id::unique("oxidify-reduced-motion")
 }
 
 pub fn seconds(ctx: &egui::Context, seconds: f32) -> f32 {

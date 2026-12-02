@@ -81,7 +81,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     ui.add_space(30.0);
-    let confirm_id = egui::Id::new("stats-clear-confirm");
+    let confirm_id = egui::Id::unique("stats-clear-confirm");
     let confirming = ui
         .data(|data| data.get_temp::<bool>(confirm_id))
         .unwrap_or(false);
@@ -226,7 +226,7 @@ fn chart(ui: &mut egui::Ui, palette: &theme::Palette, summary: &Summary, period:
             egui::Tooltip::always_open(
                 ui.ctx().clone(),
                 ui.layer_id(),
-                egui::Id::new(("stats-bar", index)),
+                egui::Id::unique(("stats-bar", index)),
                 egui::PopupAnchor::Pointer,
             )
             .show(|ui| {

@@ -127,7 +127,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     central(app, ui);
     #[cfg(feature = "demo")]
     if let Some(selected) = app.demo_fixture {
-        egui::Area::new(egui::Id::new("demo-fixture"))
+        egui::Area::new(egui::Id::unique("demo-fixture"))
             .anchor(
                 Align2::CENTER_BOTTOM,
                 vec2(0.0, -theme::PLAYER_BAR_HEIGHT - 8.0),
@@ -267,7 +267,12 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             }
                         });
                 });
-            header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            header_shadow(
+                ui,
+                scroll.inner_rect,
+                scroll.state.clamped_offset().y,
+                palette.dark,
+            );
         });
 }
 
@@ -300,7 +305,7 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
         return;
     }
     let palette = app.palette;
-    egui::Area::new(egui::Id::new("toasts"))
+    egui::Area::new(egui::Id::unique("toasts"))
         .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom_offset))
         .order(egui::Order::Tooltip)
         .interactable(false)

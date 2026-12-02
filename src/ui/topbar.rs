@@ -123,7 +123,7 @@ fn home_button(ui: &mut egui::Ui, palette: &Palette, active: bool) -> egui::Resp
         };
         theme::paint_icon(ui, Icon::House, rect, 22.0, color);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Home"));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Home")
@@ -252,7 +252,7 @@ fn contents_inner(
             theme::BRAND_WORDMARK,
         );
     }
-    mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Oxidify"));
+    mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Oxidify"));
     if mark
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Home")
@@ -301,7 +301,7 @@ fn contents_inner(
         pos2(cluster_left, bar.top()),
         vec2(cluster_width, bar.height()),
     );
-    ui.data_mut(|data| data.insert_temp(egui::Id::new(CLUSTER_RECT_ID), cluster_rect));
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(CLUSTER_RECT_ID), cluster_rect));
     let mut middle = ui.new_child(
         UiBuilder::new()
             .max_rect(cluster_rect)
@@ -311,7 +311,7 @@ fn contents_inner(
     if home_button(&mut middle, &palette, matches!(app.page(), Page::Home)).clicked() {
         app.actions.push(Action::Open(Page::Home));
     }
-    let id = egui::Id::new("global-search");
+    let id = egui::Id::unique("global-search");
     let before = app.search.query.clone();
     let selected = egui::TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range())
@@ -542,9 +542,8 @@ fn update_notice(
         theme::medium(12.5),
         palette.accent,
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Update available")
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Update available"));
     if response.clicked() {
         actions.push(Action::OpenUrl(update.url.clone()));
     }
@@ -681,7 +680,7 @@ mod tests {
         };
         frame(&mut app, vec![]);
         frame(&mut app, vec![]);
-        let field = egui::Id::new("global-search");
+        let field = egui::Id::unique("global-search");
         let field_rect = ctx.read_response(field).unwrap().rect;
         // The Clear control is immediately beside the text field, inside
         // the rounded search pill.
@@ -767,7 +766,7 @@ mod tests {
         // The cluster (Home button, gap, search pill) is centred on the
         // window, and the pill has its full width.
         let cluster = ctx
-            .data(|data| data.get_temp::<Rect>(egui::Id::new(CLUSTER_RECT_ID)))
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique(CLUSTER_RECT_ID)))
             .expect("the bar records where Home and search sit");
         let cluster_center = cluster.center().x;
         assert!(
@@ -776,7 +775,7 @@ mod tests {
         );
         assert!((cluster.width() - HOME_SIZE - 8.0 - SEARCH_MAX).abs() < 0.5);
         let field = ctx
-            .read_response(egui::Id::new("global-search"))
+            .read_response(egui::Id::unique("global-search"))
             .unwrap()
             .rect;
         assert!(cluster.contains_rect(field));

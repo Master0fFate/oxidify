@@ -389,7 +389,7 @@ fn list(app: &mut App, view: &mut View, rows: &[Row], queue_uris: &[String], hei
         let rect = view.rect(line);
         let response = view.ui.interact(
             rect,
-            egui::Id::new(("playlist-row", scroll + offset)),
+            egui::Id::unique(("playlist-row", scroll + offset)),
             Sense::click(),
         );
         if response.clicked() {
@@ -716,7 +716,7 @@ fn list_menu(app: &mut App, ui: &mut egui::Ui, rows: &[Row], queue_uris: &[Strin
             .map(|row| row.uri.clone())
             .collect();
         uris.extend(queue_uris.iter().cloned());
-        let today = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+        let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
         app.actions.push(Action::CreatePlaylist {
             name: format!("Queue {today}"),
             public: false,

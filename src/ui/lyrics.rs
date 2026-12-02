@@ -344,7 +344,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
                 for (index, line) in lyrics.lines.iter().enumerate() {
                     let is_active = active == Some(index);
                     let lit = ui.ctx().animate_bool_with_time(
-                        egui::Id::new("lyric-line").with(index),
+                        egui::Id::unique("lyric-line").with(index),
                         is_active,
                         crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
                     );

@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs-intel-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
     # rust-toolchain.toml pins the compiler so local builds and CI agree.
     # This reads that file rather than restating the version here.
     rust-overlay = {
@@ -15,6 +16,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-intel-darwin,
       rust-overlay,
       ...
     }:
@@ -29,8 +31,11 @@
         f:
         nixpkgs.lib.genAttrs systems (
           system:
+          let
+            packages = if system == "x86_64-darwin" then nixpkgs-intel-darwin else nixpkgs;
+          in
           f (
-            import nixpkgs {
+            import packages {
               inherit system;
               overlays = [ (import rust-overlay) ];
             }
@@ -56,10 +61,10 @@
               libxkbcommon
               wayland
               libGL
-              xorg.libX11
-              xorg.libXcursor
-              xorg.libXi
-              xorg.libXrandr
+              libx11
+              libxcursor
+              libxi
+              libxrandr
             ];
           # The GUI dlopens its Wayland, X11 and GL libraries at run time.
           LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
@@ -69,10 +74,10 @@
                 libxkbcommon
                 wayland
                 libGL
-                xorg.libX11
-                xorg.libXcursor
-                xorg.libXi
-                xorg.libXrandr
+                libx11
+                libxcursor
+                libxi
+                libxrandr
               ]
             )
           );
@@ -95,10 +100,10 @@
                   libxkbcommon
                   wayland
                   libGL
-                  xorg.libX11
-                  xorg.libXcursor
-                  xorg.libXi
-                  xorg.libXrandr
+                  libx11
+                  libxcursor
+                  libxi
+                  libxrandr
                 ]
               );
           in

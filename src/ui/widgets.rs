@@ -562,7 +562,7 @@ pub fn playlist_picker(ui: &mut Ui, app: &mut App, uri: &str) {
     const WIDTH: f32 = 340.0;
     ui.set_width(WIDTH);
     ui.spacing_mut().item_spacing.y = 4.0;
-    let picker_id = ui.id().with(("playlist-picker", uri));
+    let picker_id = ui.scope_id().with(("playlist-picker", uri));
     let filter_id = picker_id.with("filter");
     let pending_id = picker_id.with("pending");
     let mut pending = ui
@@ -762,12 +762,7 @@ fn picker_row(
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            highlighted,
-            &row.name,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, true, highlighted, &row.name)
     });
     if ui.is_rect_visible(rect) {
         if response.hovered() || highlighted {
@@ -1343,7 +1338,7 @@ pub fn track_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>) {
     // The row's menu stays alive while it is open: when the button existed
     // only on a hovered row, the pointer's trip to the menu could leave
     // the row and close it before anything was clicked.
-    let menu_id = ui.id().with(("row-menu", row.index));
+    let menu_id = ui.scope_id().with(("row-menu", row.index));
     if cols.more > 0.0 && (hovered || egui::Popup::is_id_open(ui.ctx(), menu_id)) {
         let more_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.more, row_height));
         let mut child = ui.new_child(
@@ -1409,7 +1404,7 @@ pub fn drag_ghost(ctx: &egui::Context, palette: &Palette) {
     let Some(pos) = ctx.pointer_latest_pos() else {
         return;
     };
-    egui::Area::new(egui::Id::new("drag-ghost"))
+    egui::Area::new(egui::Id::unique("drag-ghost"))
         .order(egui::Order::Tooltip)
         .interactable(false)
         .fixed_pos(pos + vec2(16.0, 6.0))
@@ -1487,7 +1482,11 @@ pub fn table_header(
         let top_left = pos2(x, rect.center().y - size.y / 2.0);
         let head =
             Rect::from_min_size(top_left, size + vec2(arrow_room, 0.0)).expand2(vec2(4.0, 8.0));
-        let response = ui.interact(head, ui.id().with(("table-header", text)), Sense::click());
+        let response = ui.interact(
+            head,
+            ui.scope_id().with(("table-header", text)),
+            Sense::click(),
+        );
         let color = if active.is_some() {
             palette.accent
         } else if response.hovered() {
@@ -1530,7 +1529,11 @@ pub fn table_header(
         // the # says so: lit, arrow pointing down the list.
         let natural = sort.is_none();
         let active = sort.filter(|sort| sort.column == SortColumn::Index);
-        let response = ui.interact(number, ui.id().with("table-header-number"), Sense::click());
+        let response = ui.interact(
+            number,
+            ui.scope_id().with("table-header-number"),
+            Sense::click(),
+        );
         let number_color = if natural || active.is_some() {
             palette.accent
         } else if response.hovered() {
@@ -1611,7 +1614,7 @@ pub fn table_header(
     let duration_active = sort.is_some_and(|sort| sort.column == SortColumn::Duration);
     let response = ui.interact(
         clock.expand(8.0),
-        ui.id().with("table-header-duration"),
+        ui.scope_id().with("table-header-duration"),
         Sense::click(),
     );
     let clock_color = if duration_active {
@@ -1912,7 +1915,7 @@ pub fn skeleton_rows(ui: &mut Ui, palette: &Palette, count: usize) {
         vec2(ui.available_width(), theme::ROW_HEIGHT * count as f32),
         Sense::hover(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Loading…"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Loading…"));
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -1945,9 +1948,7 @@ pub fn skeleton_cards(ui: &mut Ui, palette: &Palette, count: usize, round: bool)
     for index in 0..count {
         let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::hover());
         if index == 0 {
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Loading…")
-            });
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Loading…"));
         }
         if !ui.is_rect_visible(rect) {
             continue;
@@ -2178,7 +2179,7 @@ pub fn search_field(
             .text_color(palette.text)
             .frame(egui::Frame::NONE)
             .desired_width(field_rect.width())
-            .vertical_align(Align::Center),
+            .align(egui::Align2::LEFT_CENTER),
     );
     if !text.is_empty() {
         let clear_size = 15.0;
@@ -2255,7 +2256,7 @@ pub fn setting_row(
             );
         }
     };
-    let width_id = ui.id().with(("setting-control-width", label));
+    let width_id = ui.scope_id().with(("setting-control-width", label));
     let remembered = ui.data(|data| data.get_temp::<f32>(width_id));
     let control_width = remembered.unwrap_or(0.0);
     let text_width =

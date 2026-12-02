@@ -39,7 +39,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         theme::icon(ui, Icon::Search, 18.0, palette.secondary);
         let field = ui.add(
             egui::TextEdit::singleline(&mut app.jump.query)
-                .id(egui::Id::new("jump-query"))
+                .id(egui::Id::unique("jump-query"))
                 .hint_text(
                     egui::RichText::new("Jump to a song, playlist, album, artist, or podcast")
                         .color(palette.dim),

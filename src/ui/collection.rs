@@ -46,7 +46,7 @@ pub fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         );
         if let Some(url) = hero.enlarged {
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Enlarge cover")
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Enlarge cover")
             });
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -288,7 +288,7 @@ pub fn actions_row(
                 widgets::search_field(
                     ui,
                     &palette,
-                    egui::Id::new(("collection-filter", actions.name)),
+                    egui::Id::unique(("collection-filter", actions.name)),
                     filter,
                     "Filter",
                     220.0,
@@ -338,7 +338,7 @@ pub fn prepare_table_view(
     sort: Option<TableSort>,
     items_revision: u64,
 ) -> Arc<TableCache> {
-    let cache_id = egui::Id::new("table-view-cache").with(page);
+    let cache_id = egui::Id::unique("table-view-cache").with(page);
     let cached = ui.data(|d| d.get_temp::<Arc<TableCache>>(cache_id));
 
     let is_valid = cached.as_ref().is_some_and(|c| {
@@ -524,7 +524,7 @@ pub fn table(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
         // Neighbours part at the slot the dragged row would land in, the
         // same eased few pixels the sidebar uses, and ease back after.
         let shift = ui.ctx().animate_value_with_time(
-            ui.id().with(("table-move-shift", row)),
+            ui.scope_id().with(("table-move-shift", row)),
             match move_slot.or(insert_slot) {
                 Some(slot) if row < slot => -4.0,
                 Some(_) => 4.0,
@@ -1377,7 +1377,7 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         .user
         .as_ref()
         .map(|user| format!("spotify:user:{}:collection", user.id));
-    let filter_id = egui::Id::new("liked-filter");
+    let filter_id = egui::Id::unique("liked-filter");
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))
         .unwrap_or_default();

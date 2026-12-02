@@ -107,7 +107,7 @@ fn fit_window(ctx: &egui::Context, settings: &crate::settings::Settings, unit: f
     }
     // A desktop that will not grant the size is asked again only now and
     // then, not every frame.
-    let asked = Id::new("winamp-fit-asked");
+    let asked = Id::unique("winamp-fit-asked");
     let last: Option<f64> = ctx.data(|data| data.get_temp(asked));
     let now = ctx.input(|input| input.time);
     if last.is_some_and(|last| now - last < 1.0) {
@@ -243,7 +243,7 @@ impl View<'_> {
 
     fn interact(&mut self, area: Area, id: &str, sense: Sense) -> Response {
         let rect = self.rect(area);
-        self.ui.interact(rect, Id::new(("winamp", id)), sense)
+        self.ui.interact(rect, Id::unique(("winamp", id)), sense)
     }
 
     /// A button drawn pressed while the pointer holds it down.
@@ -278,7 +278,7 @@ impl View<'_> {
         let response = self
             .interact(area, id, Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let memory = Id::new(("winamp-slider", id));
+        let memory = Id::unique(("winamp-slider", id));
         let dragging = self.ui.data(|data| data.get_temp::<f32>(memory));
         let travel = (area.width - thumb) as f32;
         let pointer = response.interact_pointer_pos().map(|pos| {

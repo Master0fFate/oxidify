@@ -221,7 +221,7 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.window_fill = palette.overlay;
     visuals.extreme_bg_color = palette.surface;
     visuals.faint_bg_color = palette.surface;
-    visuals.code_bg_color = palette.surface;
+    visuals.code.bg_color = palette.surface;
     visuals.override_text_color = Some(palette.text);
     visuals.weak_text_color = Some(palette.secondary);
     visuals.hyperlink_color = palette.text;
@@ -267,7 +267,8 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.widgets.open.bg_fill = palette.surface_hover;
     visuals.widgets.open.weak_bg_fill = palette.surface_hover;
     visuals.text_cursor.stroke = Stroke::new(2.0, palette.accent);
-    visuals.striped = false;
+    visuals.grid.striped = false;
+    visuals.table.striped = false;
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
 
@@ -735,14 +736,10 @@ pub fn paint_gradient(
 }
 
 fn gradient_texture(ctx: &egui::Context, stops: [Color32; 3]) -> egui::TextureHandle {
-    let id = egui::Id::new(("oxidify-gradient", stops));
+    let id = egui::Id::unique(("oxidify-gradient", stops));
     let cached = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
     cached.unwrap_or_else(|| {
-        let image = egui::ColorImage {
-            size: [3, 1],
-            source_size: Vec2::new(3.0, 1.0),
-            pixels: stops.to_vec(),
-        };
+        let image = egui::ColorImage::new([3, 1], stops.to_vec());
         let handle = ctx.load_texture("oxidify-gradient", image, egui::TextureOptions::LINEAR);
         ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
         handle
@@ -882,7 +879,7 @@ pub fn liked_button(
     } else {
         "Add to Liked Songs"
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip)

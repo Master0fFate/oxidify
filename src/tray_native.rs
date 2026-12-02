@@ -88,13 +88,13 @@ fn build(sender: Sender<TrayCommand>, wake: Wake) -> Result<Item, Box<dyn std::e
 
     let menu_sender = sender.clone();
     let menu_wake = Arc::clone(&wake);
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if let Some(command) = command_for(&event.id)
             && menu_sender.send(command).is_ok()
         {
             menu_wake();
         }
-    }));
+    })));
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
         if let tray_icon::TrayIconEvent::Click {
             button: tray_icon::MouseButton::Left,

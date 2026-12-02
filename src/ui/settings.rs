@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     );
     let query = app.settings_search.trim().to_string();
     ui.add_space(4.0);
-    let dirty_id = egui::Id::new(PLAYBACK_DIRTY_ID);
+    let dirty_id = egui::Id::unique(PLAYBACK_DIRTY_ID);
     let mut playback_dirty = ui
         .data(|data| data.get_temp::<bool>(dirty_id))
         .unwrap_or(false);
@@ -212,7 +212,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let in_use = wanted
                 .as_deref()
                 .is_some_and(|wanted| app.web_app.as_deref() == Some(wanted));
-            let help_id = egui::Id::new("personal-web-app-help");
+            let help_id = egui::Id::unique("personal-web-app-help");
             let mut show_help = !in_use
                 && ui
                     .data(|data| data.get_temp::<bool>(help_id))

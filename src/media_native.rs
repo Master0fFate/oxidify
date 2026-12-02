@@ -50,6 +50,7 @@ fn command_for(event: MediaControlEvent, track_uri: &str) -> Option<MediaCommand
         MediaControlEvent::OpenUri(uri) => MediaCommand::OpenUri(uri),
         MediaControlEvent::Raise => MediaCommand::Raise,
         MediaControlEvent::Quit => MediaCommand::Quit,
+        _ => return None,
     })
 }
 
