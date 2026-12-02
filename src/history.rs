@@ -6,6 +6,7 @@
 //! line and never the file. The Stats page sums them up by week, month,
 //! year and all time. Nothing here leaves the machine.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -164,18 +165,31 @@ pub fn summarize(records: &[PlayRecord], period: Period, now: u64) -> Summary {
 
 fn summarize_in(records: &[PlayRecord], period: Period, now: u64, zone: &TimeZone) -> Summary {
     let since = period.span().map(|span| now.saturating_sub(span));
-    let within: Vec<&PlayRecord> = records
-        .iter()
-        .filter(|record| since.is_none_or(|since| record.at >= since) && record.at <= now)
-        .collect();
+    let today = local_seconds(zone, now) / DAY;
+    let mut daily = HashMap::<u64, u32>::new();
     let mut songs: HashMap<&str, TopSong> = HashMap::new();
-    let mut artists: HashMap<String, TopArtist> = HashMap::new();
-    let mut albums: HashMap<String, TopAlbum> = HashMap::new();
+    let mut artists: HashMap<Cow<'_, str>, TopArtist> = HashMap::new();
+    let mut albums: HashMap<Cow<'_, str>, TopAlbum> = HashMap::new();
     let mut hours = [0u32; 24];
     let mut listened_ms = 0u64;
-    for record in &within {
+    let mut plays = 0;
+    let mut previous_day = None;
+    let mut on_day = 0;
+    for record in records {
+        let local = local_seconds(zone, record.at);
+        let day = local / DAY;
+        if previous_day != Some(day)
+            && let Some(previous) = previous_day.replace(day)
+        {
+            *daily.entry(previous).or_default() += std::mem::take(&mut on_day);
+        }
+        if record.at > now || since.is_some_and(|since| record.at < since) {
+            continue;
+        }
+        on_day += 1;
+        plays += 1;
         listened_ms += u64::from(record.duration_ms);
-        hours[((local_seconds(zone, record.at) % DAY) / 3_600) as usize] += 1;
+        hours[((local % DAY) / 3_600) as usize] += 1;
         let song = songs.entry(&record.uri).or_insert_with(|| TopSong {
             uri: record.uri.clone(),
             name: record.name.clone(),
@@ -185,10 +199,10 @@ fn summarize_in(records: &[PlayRecord], period: Period, now: u64, zone: &TimeZon
         });
         song.plays += 1;
         for (index, name) in record.artists.iter().enumerate() {
-            let id = record.artist_ids.get(index).cloned().flatten();
-            let key = id.clone().unwrap_or_else(|| name.to_lowercase());
+            let id = record.artist_ids.get(index).and_then(Option::as_deref);
+            let key = id.map_or_else(|| Cow::Owned(name.to_lowercase()), Cow::Borrowed);
             let artist = artists.entry(key).or_insert_with(|| TopArtist {
-                id,
+                id: id.map(str::to_owned),
                 name: name.clone(),
                 plays: 0,
             });
@@ -197,8 +211,8 @@ fn summarize_in(records: &[PlayRecord], period: Period, now: u64, zone: &TimeZon
         if !record.album.is_empty() {
             let key = record
                 .album_id
-                .clone()
-                .unwrap_or_else(|| record.album.to_lowercase());
+                .as_deref()
+                .map_or_else(|| Cow::Owned(record.album.to_lowercase()), Cow::Borrowed);
             let album = albums.entry(key).or_insert_with(|| TopAlbum {
                 id: record.album_id.clone(),
                 name: record.album.clone(),
@@ -208,6 +222,9 @@ fn summarize_in(records: &[PlayRecord], period: Period, now: u64, zone: &TimeZon
             });
             album.plays += 1;
         }
+    }
+    if let Some(previous) = previous_day {
+        *daily.entry(previous).or_default() += on_day;
     }
     let distinct_songs = songs.len() as u32;
     let distinct_artists = artists.len() as u32;
@@ -227,15 +244,15 @@ fn summarize_in(records: &[PlayRecord], period: Period, now: u64, zone: &TimeZon
         .max_by_key(|(_, plays)| **plays)
         .map(|(hour, _)| hour as u8);
     Summary {
-        plays: within.len() as u32,
+        plays,
         listened_ms,
         distinct_songs,
         distinct_artists,
         top_songs,
         top_artists,
         top_albums,
-        bars: bars(&within, period, now, zone),
-        streak_days: streak(records, now, zone),
+        bars: bars(&daily, period, today),
+        streak_days: streak(&daily, today),
         peak_hour,
     }
 }
@@ -248,17 +265,15 @@ fn local_seconds(zone: &TimeZone, at: u64) -> u64 {
     at.saturating_add_signed(i64::from(offset))
 }
 
-fn bars(within: &[&PlayRecord], period: Period, now: u64, zone: &TimeZone) -> Vec<Bar> {
-    let today = local_seconds(zone, now) / DAY;
+fn bars(daily: &HashMap<u64, u32>, period: Period, today: u64) -> Vec<Bar> {
     match period {
         Period::Week | Period::Month => {
             let days = if period == Period::Week { 7 } else { 30 };
             let mut counts = vec![0u32; days];
-            for record in within {
-                let day = local_seconds(zone, record.at) / DAY;
+            for (&day, &plays) in daily {
                 let back = today.saturating_sub(day) as usize;
                 if back < days {
-                    counts[days - 1 - back] += 1;
+                    counts[days - 1 - back] += plays;
                 }
             }
             counts
@@ -281,10 +296,11 @@ fn bars(within: &[&PlayRecord], period: Period, now: u64, zone: &TimeZone) -> Ve
                 );
                 counts.insert(key, 0);
             }
-            for record in within {
-                let key = year_month(local_seconds(zone, record.at) / DAY);
-                if let Some(count) = counts.get_mut(&key) {
-                    *count += 1;
+            for (&day, &plays) in daily {
+                if plays > 0
+                    && let Some(count) = counts.get_mut(&year_month(day))
+                {
+                    *count += plays;
                 }
             }
             counts
@@ -325,29 +341,20 @@ fn year_month(day: u64) -> (i32, u32) {
 
 /// Days in a row with at least one play, ending today or, if today has
 /// none yet, yesterday.
-fn streak(records: &[PlayRecord], now: u64, zone: &TimeZone) -> u32 {
-    let today = local_seconds(zone, now) / DAY;
-    let mut days: Vec<u64> = records
-        .iter()
-        .map(|record| local_seconds(zone, record.at) / DAY)
-        .collect();
-    days.sort_unstable();
-    days.dedup();
-    let Some(&last) = days.last() else {
+fn streak(daily: &HashMap<u64, u32>, today: u64) -> u32 {
+    let Some(&last) = daily.keys().max() else {
         return 0;
     };
     if last + 1 < today {
         return 0;
     }
-    let mut streak = 1;
-    for pair in days.windows(2).rev() {
-        if pair[1] == pair[0] + 1 {
-            streak += 1;
-        } else {
-            break;
-        }
+    let mut first = last;
+    while let Some(previous) = first.checked_sub(1)
+        && daily.contains_key(&previous)
+    {
+        first = previous;
     }
-    streak
+    (last - first + 1) as u32
 }
 
 #[cfg(test)]

@@ -8,20 +8,28 @@
 //! textures without bound.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
 use sha1::{Digest, Sha1};
+use tokio::sync::watch;
 
 const STALE_AFTER: Duration = Duration::from_secs(150);
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(2 * 60);
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 const DISK_BUDGET: u64 = 256 * 1024 * 1024;
 
+type ArtResult = Result<Arc<[u8]>, String>;
+type PendingArt = watch::Receiver<Option<ArtResult>>;
+
 enum Entry {
-    Pending,
+    Pending {
+        result: PendingArt,
+        repaint: Option<egui::Context>,
+    },
     Ready {
         bytes: Arc<[u8]>,
         last_used: Instant,
@@ -59,7 +67,25 @@ impl ArtLoader {
 
     /// Bytes for `url`, from memory, disk, or the network.
     pub async fn fetch(&self, url: &str) -> Result<Arc<[u8]>, String> {
-        self.inner.fetch(url).await
+        let mut pending = {
+            let mut entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
+            match entries.get_mut(url) {
+                Some(Entry::Ready { bytes, last_used }) => {
+                    *last_used = Instant::now();
+                    return Ok(Arc::clone(bytes));
+                }
+                Some(Entry::Pending { result, .. }) => result.clone(),
+                Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
+                    return Err(error.clone());
+                }
+                _ => self.inner.start(&mut entries, url, None),
+            }
+        };
+        let result = pending
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| "artwork request did not complete".to_string())?;
+        result.as_ref().expect("completed artwork request").clone()
     }
 
     /// Drops artwork no view has drawn recently, freeing bytes and textures.
@@ -137,84 +163,130 @@ impl Inner {
         self.cache_dir.join(name)
     }
 
-    async fn fetch(self: &Arc<Self>, url: &str) -> Result<Arc<[u8]>, String> {
-        if let Some(Entry::Ready { bytes, .. }) = self
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    async fn download(&self, url: &str) -> ArtResult {
+        let mut response = self
+            .http
             .get(url)
-        {
-            return Ok(Arc::clone(bytes));
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("artwork request failed: {}", response.status()));
         }
-        let path = self.cache_path(url);
-        let cached = tokio::task::spawn_blocking({
-            let path = path.clone();
-            move || std::fs::read(path).ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        let bytes: Vec<u8> = match cached {
-            Some(bytes) if !bytes.is_empty() => bytes,
-            _ => {
-                let mut response = self
-                    .http
-                    .get(url)
-                    .send()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                if !response.status().is_success() {
-                    return Err(format!("artwork request failed: {}", response.status()));
-                }
-                if response
-                    .content_length()
-                    .is_some_and(|length| length > MAX_ART_BYTES as u64)
-                {
-                    return Err("artwork is too large".to_string());
-                }
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-                    if bytes.len() + chunk.len() > MAX_ART_BYTES {
-                        return Err("artwork is too large".to_string());
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                let write_path = path.clone();
-                let payload = bytes.clone();
-                self.runtime.spawn_blocking(move || {
-                    let temporary = write_path.with_extension("part");
-                    if std::fs::write(&temporary, &payload).is_ok() {
-                        let _ = std::fs::rename(&temporary, &write_path);
-                    }
-                });
-                bytes
+        let length = response.content_length().unwrap_or_default();
+        if length > MAX_ART_BYTES as u64 {
+            return Err("artwork is too large".to_string());
+        }
+        let mut bytes = Vec::with_capacity(length as usize);
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            if chunk.len() > MAX_ART_BYTES - bytes.len() {
+                return Err("artwork is too large".to_string());
             }
-        };
+            bytes.extend_from_slice(&chunk);
+        }
         Ok(Arc::from(bytes))
     }
 
-    fn start(self: &Arc<Self>, ctx: &egui::Context, url: String) {
+    fn start(
+        self: &Arc<Self>,
+        entries: &mut HashMap<String, Entry>,
+        url: &str,
+        repaint: Option<egui::Context>,
+    ) -> PendingArt {
+        let (finished, pending) = watch::channel(None);
+        let url = url.to_owned();
+        entries.insert(
+            url.clone(),
+            Entry::Pending {
+                result: pending.clone(),
+                repaint,
+            },
+        );
+        let request = pending.clone();
         let loader = Arc::clone(self);
-        let ctx = ctx.clone();
         self.runtime.spawn(async move {
-            let result = loader.fetch(&url).await;
-            let entry = match result {
-                Ok(bytes) => Entry::Ready {
-                    bytes,
-                    last_used: Instant::now(),
-                },
-                Err(error) => Entry::Failed {
-                    error,
-                    at: Instant::now(),
-                },
+            let path = loader.cache_path(&url);
+            let cached = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || read_cached_art(&path)
+            })
+            .await
+            .ok()
+            .flatten();
+            let downloaded = cached.is_none();
+            let result = match cached {
+                Some(bytes) => Ok(bytes),
+                None => loader.download(&url).await,
             };
-            loader
-                .entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(url, entry);
-            ctx.request_repaint();
+            if let Some(repaint) = loader.finish(&url, &request, &result) {
+                if downloaded && let Ok(bytes) = &result {
+                    let bytes = Arc::clone(bytes);
+                    loader
+                        .runtime
+                        .spawn_blocking(move || cache_art(&path, &bytes));
+                }
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            }
+            finished.send_replace(Some(result));
         });
+        pending
+    }
+
+    fn finish(
+        &self,
+        url: &str,
+        request: &PendingArt,
+        result: &ArtResult,
+    ) -> Option<Option<egui::Context>> {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = entries.get_mut(url)?;
+        let Entry::Pending {
+            result: current,
+            repaint,
+        } = entry
+        else {
+            return None;
+        };
+        if !current.same_channel(request) {
+            return None;
+        }
+        let repaint = repaint.take();
+        *entry = match result {
+            Ok(bytes) => Entry::Ready {
+                bytes: Arc::clone(bytes),
+                last_used: Instant::now(),
+            },
+            Err(error) => Entry::Failed {
+                error: error.clone(),
+                at: Instant::now(),
+            },
+        };
+        Some(repaint)
+    }
+}
+
+fn read_cached_art(path: &Path) -> Option<Arc<[u8]>> {
+    let file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    if length == 0 || length > MAX_ART_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take(MAX_ART_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_ART_BYTES).then(|| Arc::from(bytes))
+}
+
+fn cache_art(path: &Path, bytes: &[u8]) {
+    let temporary = path.with_extension(format!("{}.part", rand::random::<u64>()));
+    if std::fs::write(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(temporary);
     }
 }
 
@@ -237,12 +309,17 @@ impl BytesLoader for ArtLoader {
                     mime: None,
                 })
             }
-            Some(Entry::Pending) => Ok(BytesPoll::Pending { size: None }),
-            Some(Entry::Failed { error, .. }) => Err(LoadError::Loading(error.clone())),
-            None => {
-                entries.insert(uri.to_string(), Entry::Pending);
-                drop(entries);
-                self.inner.start(ctx, uri.to_string());
+            Some(Entry::Pending { repaint, .. }) => {
+                if repaint.as_ref() != Some(ctx) {
+                    *repaint = Some(ctx.clone());
+                }
+                Ok(BytesPoll::Pending { size: None })
+            }
+            Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
+                Err(LoadError::Loading(error.clone()))
+            }
+            _ => {
+                self.inner.start(&mut entries, uri, Some(ctx.clone()));
                 Ok(BytesPoll::Pending { size: None })
             }
         }
