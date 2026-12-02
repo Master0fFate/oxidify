@@ -56,14 +56,14 @@ jobs:
       # The scripts come from the ref this workflow was dispatched on; the
       # release's own source is checked out beside them, so a release cut
       # before a script existed can still be published with it.
-      - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.source_sha }}
           path: source
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.15'
       - name: Verify checked release source
         shell: bash
         run: python packaging/verify_release.py source --root source --tag "$RELEASE_TAG" --sha "$SOURCE_SHA"

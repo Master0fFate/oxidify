@@ -71,16 +71,18 @@ should include before/after screenshots or a short recording and should use
 demo mode where possible. User-visible behaviour, settings, files, or network
 access must be documented in the same pull request.
 
-Run the same checks CI runs before submitting:
+Install `cargo-gc` to reuse recent build artifacts and reclaim older ones
+as you build and test. Run the same checks CI runs before submitting.
 
 ```sh
+cargo install --locked cargo-gc --version 0.2.0
 cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets
-cargo test --locked --all-targets --all-features
-cargo test --locked --all-features --doc
-RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps
+cargo gc clippy --locked --all-targets -- -D warnings
+cargo gc clippy --locked --all-targets --all-features -- -D warnings
+cargo gc test --locked --all-targets
+cargo gc test --locked --all-targets --all-features
+cargo gc test --locked --all-features --doc
+RUSTDOCFLAGS='-D warnings' cargo gc doc --locked --all-features --no-deps
 ```
 
 Linux needs the development packages listed in the README; `nix develop`

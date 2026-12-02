@@ -43,10 +43,10 @@ jobs:
               raise SystemExit("Expected a stable vX.Y.Z tag")
           if not re.fullmatch(r"[0-9a-f]{40}", os.environ["SOURCE_SHA"]):
               raise SystemExit("source_sha must be a full lowercase 40-character commit SHA")
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.15'
       - name: Delete the release and its tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -39,7 +39,7 @@ jobs:
     outputs:
       version_published: ${{ steps.release.outputs.published }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Keep unpublished versions off the download page
         id: release
@@ -59,9 +59,9 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"published={str(latest == 'v' + version).lower()}\n")
 
-      - uses: actions/configure-pages@v6
+      - uses: actions/configure-pages@v6.0.0
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1.346.0
         with:
           ruby-version: '4.0'
 
@@ -79,7 +79,7 @@ jobs:
           JEKYLL_ENV: production
         run: bundle exec jekyll build --destination ./_site
 
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: ./docs/_site
 
@@ -92,4 +92,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v5.0.1

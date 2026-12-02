@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
       - name: Verify immutable checkout
@@ -39,25 +39,24 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - run: rustup show
       - name: GUI build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libpulse-dev libxkbcommon-dev \
             libwayland-dev libgl1-mesa-dev
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo install --locked cargo-gc --version 0.2.0
       - name: Formatting
         run: cargo fmt --all --check
       - name: Clippy (default features)
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo gc clippy --locked --all-targets -- -D warnings
       - name: Clippy (all features)
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo gc clippy --locked --all-targets --all-features -- -D warnings
       - name: Rustdoc
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --all-features --no-deps
+        run: cargo gc doc --locked --all-features --no-deps
 
   test:
     name: test (${{ matrix.os }})
@@ -68,7 +67,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
       - name: Verify immutable checkout
@@ -78,34 +77,35 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.15'
       - name: Release validation tests
         run: python -B -m unittest discover -s packaging/tests -v
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup show
       - name: GUI build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libpulse-dev libxkbcommon-dev \
             libwayland-dev libgl1-mesa-dev
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo install --locked cargo-gc --version 0.2.0
       # The demo feature carries the headless render test that lays out every
       # page, panel, and dialog without a display.
       - name: Tests (default features)
-        run: cargo test --locked --all-targets
+        run: cargo gc test --locked --all-targets
       - name: Tests (all features)
-        run: cargo test --locked --all-targets --all-features
+        run: cargo gc test --locked --all-targets --all-features
       - name: Documentation tests
-        run: cargo test --locked --all-features --doc
+        run: cargo gc test --locked --all-features --doc
 
   docs:
     name: docs
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
       - name: Verify immutable checkout
@@ -116,7 +116,7 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1.346.0
         with:
           ruby-version: '4.0'
           bundler-cache: true
