@@ -3308,7 +3308,7 @@ fn web_sign_in_error(source: ApiSource, error: &ApiError) -> String {
         ApiError::QuotaExhausted => "This Spotify app has reached its request limit. Try again after Spotify resets it.".into(),
         ApiError::RateLimited => "Spotify is getting too many requests right now. Wait a minute and try again.".into(),
         ApiError::Status { status: 403, message } if source == ApiSource::Personal => personal_profile_denied(message).into(),
-        _ if source == ApiSource::Shared => "Your previous Spotify sign-in no longer works. Use your own Spotify app to sign in again.".into(),
+        _ if source == ApiSource::Shared => "Spotify refused your saved sign-in. Reconnect with a developer app, or import playlists without signing in.".into(),
         _ => format!("Spotify sign-in failed. {error}"),
     }
 }
@@ -3321,14 +3321,14 @@ fn personal_profile_denied(message: &str) -> &'static str {
     {
         "Spotify says this account needs access. Open Spotify Dashboard → your app’s Settings → User Management. Add the email shown on your Spotify Account page, or ask the app owner to add it. Then sign in with that same account in your browser."
     } else if message.contains("active premium subscription required for the owner") {
-        "Spotify says the app owner needs active Premium. Check the owner’s Spotify plan, then sign in again."
+        "Spotify says the app owner needs active Premium. Check their plan, or use Paste track list or Use a Spotify data export without signing in."
     } else if message.contains("insufficient scope")
         || message.contains("insufficient client scope")
         || message.contains("insufficient_scope")
     {
         "Spotify says this sign-in is missing a permission. Sign in again and approve access when Spotify asks."
     } else {
-        "Spotify refused to share your profile (403). Check that Web API is selected, the app owner has active Premium, and the account in your browser matches the one in Spotify Dashboard → your app’s Settings → User Management. On Spotify Free, or without a Premium app owner, import your playlists by signing in with your Spotify account instead; that needs no app."
+        "Spotify refused to share your profile (403). Check that Web API is selected, the app owner has active Premium, and the account in your browser matches the one in Spotify Dashboard → your app’s Settings → User Management. You can also use Paste track list or Use a Spotify data export without signing in."
     }
 }
 
