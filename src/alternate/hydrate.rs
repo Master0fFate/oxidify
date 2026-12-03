@@ -114,7 +114,8 @@ fn tracks_from_known(uris: &[String], known: &[LocalTrack]) -> Option<Vec<LocalT
         .collect();
     let mut out = Vec::new();
     for uri in uris.iter().take(MAX_TRACKS) {
-        if is_podcast(uri) || uri_kind(uri) != Some("track") {
+        if is_podcast(uri) || (uri_kind(uri) != Some("track") && !uri.starts_with("oxidify:local:"))
+        {
             continue;
         }
         out.push((*ready.get(uri.as_str())?).clone());
@@ -151,6 +152,12 @@ async fn hydrate_uris(
         if is_podcast(uri) {
             continue;
         }
+        if uri.starts_with("oxidify:local:") {
+            if known_by_uri.contains_key(uri) {
+                keep.push(uri.clone());
+            }
+            continue;
+        }
         if uri_kind(uri) != Some("track") {
             continue;
         }
@@ -177,7 +184,7 @@ async fn hydrate_uris(
     Ok(keep
         .into_iter()
         .map(|uri| {
-            known_by_uri.remove(&uri).unwrap_or(LocalTrack {
+            known_by_uri.get(&uri).cloned().unwrap_or(LocalTrack {
                 uri,
                 ..LocalTrack::default()
             })
@@ -343,6 +350,7 @@ pub fn local_from_track(track: &Track) -> LocalTrack {
         art_small_url: track.image(64).map(str::to_string),
         duration_ms: track.duration_ms,
         is_episode: false,
+        video_id: None,
     }
 }
 

@@ -34,6 +34,7 @@ pub struct Session {
     seek_sequence: u64,
     connected: bool,
     source_label: Option<String>,
+    resolved_video_id: Option<String>,
     audio_ready: bool,
     manual: HashSet<usize>,
 }
@@ -54,6 +55,7 @@ impl Session {
             seek_sequence: 0,
             connected: true,
             source_label: None,
+            resolved_video_id: None,
             audio_ready: false,
             manual: HashSet::new(),
         }
@@ -72,7 +74,7 @@ impl Session {
             self.shuffle = shuffle;
         }
         self.error = None;
-        self.source_label = None;
+        self.clear_source();
         self.audio_ready = false;
         self.manual.clear();
         if self.tracks.is_empty() {
@@ -172,7 +174,7 @@ impl Session {
         if self.current().map(|track| track.uri.as_str()) != current_uri.as_deref() {
             self.position_ms = 0;
             self.position_at = None;
-            self.source_label = None;
+            self.clear_source();
             self.audio_ready = false;
         }
     }
@@ -259,7 +261,7 @@ impl Session {
             self.playback = Playback::Stopped;
             self.position_ms = 0;
             self.position_at = None;
-            self.source_label = None;
+            self.clear_source();
             Advance::Stop
         }
     }
@@ -351,6 +353,15 @@ impl Session {
         self.audio_ready = true;
     }
 
+    pub fn set_resolved_video(&mut self, video_id: String) {
+        self.resolved_video_id = Some(video_id);
+    }
+
+    fn clear_source(&mut self) {
+        self.source_label = None;
+        self.resolved_video_id = None;
+    }
+
     pub fn set_paused(&mut self) {
         self.sync_position();
         self.playback = Playback::Paused;
@@ -389,7 +400,7 @@ impl Session {
         self.tracks.clear();
         self.order.clear();
         self.index_in_order = 0;
-        self.source_label = None;
+        self.clear_source();
         self.error = None;
         self.audio_ready = false;
         self.manual.clear();
@@ -555,6 +566,7 @@ impl Session {
             playback: self.playback,
             loading: false,
             track: self.current().cloned(),
+            resolved_video_id: self.resolved_video_id.clone(),
             position_ms: self.position_now(),
             position_at: self.clock_running().then(Instant::now),
             volume: self.volume,
@@ -586,7 +598,7 @@ impl Session {
         self.position_at = None;
         self.playback = Playback::Loading;
         self.error = None;
-        self.source_label = None;
+        self.clear_source();
         self.audio_ready = false;
     }
 
@@ -678,6 +690,7 @@ mod tests {
             art_small_url: None,
             duration_ms: 180_000,
             is_episode: false,
+            video_id: None,
         }
     }
 

@@ -13,6 +13,7 @@ pub mod discord;
 pub mod eq;
 pub mod history;
 pub mod images;
+pub mod local_playlists;
 pub mod lyrics;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;

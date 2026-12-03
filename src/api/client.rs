@@ -46,6 +46,10 @@ pub enum ApiError {
     Network(String),
     #[error("unexpected response from Spotify: {0}")]
     Decode(String),
+    #[error("This playlist has more than {max} songs. Choose a smaller playlist.")]
+    PlaylistImportTooLarge { max: usize },
+    #[error("Spotify access changed while loading this playlist. Try importing it again.")]
+    PlaylistImportInterrupted,
 }
 
 impl ApiError {
@@ -215,6 +219,7 @@ impl TokenProvider {
         Self::Web(Arc::new(WebTokens {
             http: tokens.http.clone(),
             token: Arc::clone(&tokens.token),
+            persist_refresh: Arc::clone(&tokens.persist_refresh),
             path: tokens.path.clone(),
             source: tokens.source,
             generation,
@@ -259,6 +264,7 @@ pub struct GrantGeneration {
 pub struct WebTokens {
     http: reqwest::Client,
     token: Arc<tokio::sync::Mutex<crate::auth::StoredToken>>,
+    persist_refresh: Arc<AtomicBool>,
     path: std::path::PathBuf,
     source: ApiSource,
     generation: Arc<GrantGeneration>,
@@ -278,12 +284,29 @@ impl WebTokens {
         std::sync::Arc::new(Self {
             http,
             token: Arc::new(tokio::sync::Mutex::new(token)),
+            persist_refresh: Arc::new(AtomicBool::new(true)),
             path,
             source,
             generation,
             mine,
             epoch: None,
         })
+    }
+
+    pub(crate) fn defer_persistence(&self) {
+        self.persist_refresh.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn enable_persistence(&self) {
+        self.persist_refresh.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) async fn verified_snapshot(&self, account: &str) -> crate::auth::StoredToken {
+        let mut token = self.token.lock().await;
+        if self.source == ApiSource::Personal && token.verified_account.is_none() {
+            token.verified_account = Some(account.to_owned());
+        }
+        token.clone()
     }
 
     fn ensure_current(&self) -> Result<()> {
@@ -315,7 +338,11 @@ impl WebTokens {
                     response,
                     Some(&refresh_token),
                 ) {
-                    Ok(updated) => {
+                    Ok(mut updated) => {
+                        updated.verified_account.clone_from(&guard.verified_account);
+                        if updated.scope.is_empty() {
+                            updated.scope.clone_from(&guard.scope);
+                        }
                         let _epoch_publication = self.epoch.as_ref().map(|(epoch, _)| {
                             epoch
                                 .publication
@@ -328,7 +355,9 @@ impl WebTokens {
                             .lock()
                             .unwrap_or_else(|lock| lock.into_inner());
                         self.ensure_current()?;
-                        if let Err(error) = updated.save(&self.path) {
+                        if self.persist_refresh.load(Ordering::Relaxed)
+                            && let Err(error) = updated.save(&self.path)
+                        {
                             log::warn!("unable to save the refreshed Spotify sign-in: {error}");
                         }
                         *guard = updated;
@@ -928,6 +957,15 @@ impl ApiClient {
         offset: u32,
         limit: u32,
     ) -> Result<Page<PlaylistItem>> {
+        self.playlist_items_page(id, offset, limit).await
+    }
+
+    async fn playlist_items_page<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<T> {
         self.get(
             &format!("/playlists/{id}/items"),
             &[
@@ -937,6 +975,54 @@ impl ApiClient {
             ],
         )
         .await
+    }
+
+    pub async fn playlist_import_tracks(
+        &self,
+        id: &str,
+        page_size: u32,
+        max_tracks: usize,
+    ) -> Result<Vec<Track>> {
+        let mut offset = 0;
+        let mut tracks = Vec::new();
+        let mut total = None;
+        loop {
+            let page: PlaylistImportPage = self.playlist_items_page(id, offset, page_size).await?;
+            if total.is_some_and(|total| total != page.total) {
+                return Err(ApiError::Decode(
+                    "the playlist changed while loading. Try again.".into(),
+                ));
+            }
+            total = Some(page.total);
+            let count = page.items.len() as u32;
+            let remaining = page.total.saturating_sub(offset);
+            let has_more = page.next.is_some();
+            if page.offset != offset
+                || page.limit == 0
+                || count != remaining.min(page.limit)
+                || has_more != (count < remaining)
+            {
+                return Err(ApiError::Decode(
+                    "the playlist could not be loaded completely. Try again.".into(),
+                ));
+            }
+            for item in page.items.into_iter().flatten() {
+                if let Some(PlayableItem::Track(track)) = item.item.or(item.track)
+                    && !item.is_local
+                    && !track.is_local
+                    && !track.name.trim().is_empty()
+                {
+                    if tracks.len() == max_tracks {
+                        return Err(ApiError::PlaylistImportTooLarge { max: max_tracks });
+                    }
+                    tracks.push(track);
+                }
+            }
+            if !has_more {
+                return Ok(tracks);
+            }
+            offset += count;
+        }
     }
 
     pub async fn create_playlist(
@@ -1269,38 +1355,30 @@ impl ApiClient {
     }
 
     pub async fn artist_top_tracks(&self, id: &str) -> Result<Vec<Track>> {
-        match self
-            .get::<TopTracks>(&format!("/artists/{id}/top-tracks"), &[])
-            .await
-        {
-            Ok(top) => Ok(top.tracks),
-            Err(error) if error.is_gone() || error.status() == Some(403) => {
+        if self.source == ApiSource::Shared {
+            match self
+                .get::<TopTracks>(&format!("/artists/{id}/top-tracks"), &[])
+                .await
+            {
+                Ok(top) => return Ok(top.tracks),
                 // Free accounts are refused here; search the artist instead.
-                let name = self
-                    .artist(id)
-                    .await
-                    .map(|artist| artist.name)
-                    .unwrap_or_default();
-                let results = self
-                    .search(&format!("artist:\"{name}\""), &["track"])
-                    .await?;
-                let mut tracks: Vec<Track> = results
-                    .tracks
-                    .map(|page| page.items)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|track| {
-                        track
-                            .artists
-                            .iter()
-                            .any(|artist| artist.id.as_deref() == Some(id))
-                    })
-                    .collect();
-                tracks.sort_by_key(|track| std::cmp::Reverse(track.popularity));
-                Ok(tracks)
+                Err(error) if error.is_gone() || error.status() == Some(403) => {}
+                Err(error) => return Err(error),
             }
-            Err(error) => Err(error),
         }
+        let name = self.artist(id).await?.name;
+        let results = self
+            .search(&format!("artist:\"{name}\""), &["track"])
+            .await?;
+        let mut tracks = results.tracks.map(|page| page.items).unwrap_or_default();
+        tracks.retain(|track| {
+            track
+                .artists
+                .iter()
+                .any(|artist| artist.id.as_deref() == Some(id))
+        });
+        tracks.sort_by_key(|track| std::cmp::Reverse(track.popularity));
+        Ok(tracks)
     }
 
     pub async fn artist_albums(
@@ -1385,6 +1463,15 @@ impl ApiClient {
         let recommendations: Recommendations = self.get("/recommendations", &query).await?;
         Ok(recommendations.tracks)
     }
+}
+
+#[derive(Deserialize)]
+struct PlaylistImportPage {
+    items: Vec<Option<PlaylistItem>>,
+    offset: u32,
+    limit: u32,
+    total: u32,
+    next: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1606,6 +1693,7 @@ mod tests {
                     refresh_token: "refresh".into(),
                     expires_at: u64::MAX / 2,
                     scope: String::new(),
+                    verified_account: None,
                 },
                 std::path::PathBuf::from("unused"),
                 ApiSource::Shared,

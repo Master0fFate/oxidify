@@ -18,6 +18,7 @@ mod native_youtube;
 mod piped;
 mod probe;
 mod provider;
+mod review;
 mod session;
 mod streams;
 mod ytdlp;
@@ -29,6 +30,8 @@ pub use cookies::{
 pub use engine::{AlternateHandle, spawn};
 pub use hydrate::{MAX_TRACKS as MAX_QUEUE_TRACKS, local_from_track};
 pub use matching::{Candidate, TrackQuery, normalize_query, rank_candidates};
+pub(crate) use provider::Resolver;
+pub use review::{Assessment, Verdict, assess_match};
 pub use session::Session;
 pub use streams::{AudioStream, select_audio_stream};
 

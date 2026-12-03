@@ -17,6 +17,7 @@ pub enum Page {
     Podcasts,
     Episodes,
     Playlist(String),
+    ImportedPlaylist(u64),
     Album(String),
     Artist(String),
     Show(String),
@@ -38,6 +39,7 @@ impl Page {
             Page::Podcasts => "podcasts".into(),
             Page::Episodes => "episodes".into(),
             Page::Playlist(id) => format!("playlist:{id}"),
+            Page::ImportedPlaylist(id) => format!("imported-playlist:{id}"),
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
             Page::Show(id) => format!("show:{id}"),
@@ -64,6 +66,7 @@ impl Page {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
                     "playlist" => Page::Playlist(id.into()),
+                    "imported-playlist" => Page::ImportedPlaylist(id.parse().ok()?),
                     "album" => Page::Album(id.into()),
                     "artist" => Page::Artist(id.into()),
                     "show" => Page::Show(id.into()),
@@ -941,11 +944,58 @@ pub enum Action {
     },
     ToggleShowAllTop(String),
     Reload(Page),
-    SignIn,
+    SignInWithPersonalApp(String),
     CancelSignIn,
     SignOut,
-    /// Add, replace, or remove the optional personal Web API app.
-    ConfigurePersonalWebApp,
+    OpenSpotifyPlaylistPicker,
+    ImportSpotifyPlaylist {
+        id: String,
+        refresh: Option<u64>,
+    },
+    ImportSpotifyExport(String),
+    ImportLocalPlaylist {
+        name: String,
+        text: String,
+        replace: Option<u64>,
+    },
+    OpenLocalPlaylist(u64),
+    ShowSignIn,
+    OpenLocalLibrary,
+    PlayLocalPlaylist {
+        id: u64,
+        track: Option<usize>,
+    },
+    FindLocalPlaylistMatches(u64),
+    RefreshLocalPlaylistArtwork(u64),
+    ChooseLocalPlaylistCover(u64),
+    ResetLocalPlaylistCover(u64),
+    SelectLocalPlaylistMatch {
+        playlist: u64,
+        track: usize,
+        candidate: usize,
+    },
+    ResetLocalPlaylistMatch {
+        playlist: u64,
+        track: usize,
+    },
+    RenameLocalPlaylist {
+        playlist: u64,
+        name: String,
+    },
+    RemoveLocalPlaylistTrack {
+        playlist: u64,
+        track: usize,
+    },
+    MoveLocalPlaylistTrack {
+        playlist: u64,
+        track: usize,
+        up: bool,
+    },
+    AppendLocalPlaylistTracks {
+        playlist: u64,
+        text: String,
+    },
+    RemoveLocalPlaylist(u64),
     ToggleSidebar,
     /// Fold Your Library down to a rail of covers, or open it out again.
     ToggleSidebarCollapsed,

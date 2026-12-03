@@ -1,71 +1,71 @@
 ---
-title: Make It Even Faster
-description: "Use a personal Spotify app for a separate quota while shared coverage stays active."
+title: Create a Spotify App
+description: Set up the Client ID you need to sign in to Oxidify.
 nav_order: 4
 ---
 
-## API rate limits
+## What you need
 
-Oxidify loads library and catalogue data through Spotify's Web API, which
-is rate-limited per *app*. By default, Oxidify shares a public app with
-several other open-source players. When that app reaches its limit, requests
-are delayed and the top bar shows a spinner.
+A Spotify app is a free registration that lets Oxidify ask Spotify to
+connect to your account. Spotify requires the account that creates the
+registration to have Premium. The **?** next to **Spotify Client ID**
+on the sign-in screen has the same steps as this page.
+[Spotify's app requirements](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
 
-An app of your own gives supported requests a separate Development Mode
-quota. Oxidify cannot ship one for everyone, but making yours is free and
-takes a few minutes.
+## Create the app and sign in
 
-## Shared coverage stays active
+1. Open the Spotify dashboard and sign in. Choose **Create app**.
+   You can call it **Oxidify** and use **Connect my Spotify account to
+   Oxidify** as the description. If you already have a Spotify app, open
+   its settings and continue below. [Open Spotify's dashboard](https://developer.spotify.com/dashboard).
+2. In Oxidify's help panel, choose **Copy address**. Paste it into
+   **Redirect URIs** in Spotify and click **Add**. This is how your browser gets back to
+   Oxidify after you approve access.
 
-Spotify keeps a personal app in Development Mode, and since February 2026 that
-mode omits Spotify-owned playlists and reads playlist items only for playlists
-you own or collaborate on. Artist top tracks, related artists,
-recommendations, and some catalog fields are unavailable too. Oxidify uses
-the shared app for the complete playlist library, playlist-bearing search,
-external playlist metadata and items, and those unavailable operations. Your
-app accelerates supported work without replacing shared coverage.
-
-## Make a Spotify app
-
-1. Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard)
-   and sign in with your Spotify account. Spotify asks that it be a
-   Premium account.
-2. Click **Create app**. Any name and description will do; nobody else
-   sees them.
-3. Under **Redirect URIs**, add exactly:
-
-   ```
+   ```text
    http://127.0.0.1:8989/login
    ```
 
-4. Tick **Web API**, accept the terms, and save.
-5. The app's page shows its **Client ID**. Copy it.
+3. If you're creating an app, select **Web API** and accept Spotify's
+   terms. Save your changes.
+4. Copy the **Client ID** from the app's page and paste it into the
+   **Spotify Client ID** field on Oxidify's sign-in screen. Keep the Client
+   Secret private. Choose **Sign in with Spotify**, approve access in your
+   browser, then return to Oxidify.
 
-![Settings, with a personal Spotify app in use](/assets/images/make-it-even-faster.png)
+## If you get stuck
 
-## Use it in Oxidify
+- **You only want to import playlists.** You don't need to connect an app.
+  See [Use Oxidify with Spotify Free](https://github.com/Master0fFate/oxidify#use-oxidify-with-spotify-free).
+- **Spotify says the address doesn't match.** Open your app's settings in
+  the dashboard. Choose **Check setup** in Oxidify, use **Copy address**,
+  and replace the saved redirect address. Save before you try again.
+  [Spotify's rules for redirect addresses](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri).
+- **The browser worked, but Spotify blocked Oxidify.** Open your app in
+  Spotify's dashboard and go to **Settings** → **User Management**. Check
+  that the email listed there matches the one on your Spotify Account page.
+  The owner can add a missing account and must have active Spotify Premium.
+  If the browser used a different Spotify account, sign out in the browser
+  before trying again. [How to add an account](https://developer.spotify.com/documentation/web-api/concepts/quota-modes#adding-a-user-to-your-apps-allowlist).
+- **The browser stays closed.** Choose **Open sign-in page** or **Copy link**
+  in Oxidify.
 
-1. Open **Settings**, find **Personal app** (searching *Make it even
-   faster* finds it too), and paste the Client ID (not the Client
-   Secret). **Show me how** expands the tutorial inside Oxidify; **Copy URI** copies the callback used by authorization.
-2. Click **Authorize**. Your browser opens Spotify's sign-in for your app.
-   Oxidify shows **Authorizing…** while waiting for browser approval and account
-   verification. Once it verifies the same Spotify account, the button is
-   replaced by **Authorized** and a separate **Remove** control. A failed
-   authorization shows an error and makes **Authorize** available again.
+## Switch to a different Spotify app
 
-### If Spotify reports a redirect mismatch
+Oxidify can reopen saved sign-ins while Spotify accepts them, including
+shared sign-ins from older versions. To switch apps, open **Settings** →
+**Account** and choose **Sign out**. Enter the new app's Client ID on the
+sign-in screen.
 
-For `redirect_uri: Not matching configuration`, open the developer dashboard,
-select the app whose Client ID you pasted, and edit its **Settings**. Add
-`http://127.0.0.1:8989/login` to **Redirect URIs** and **save**. `localhost`,
-a different path, HTTPS, or a trailing slash will not match. Return to
-Oxidify and click **Authorize** again. Oxidify cannot change your dashboard
-configuration automatically.
+## What Spotify makes available
 
-Authorize with the same Spotify account already signed into Oxidify. If it
-is not the app owner, add that account in the dashboard's **User Management**
-first, subject to Spotify's Development Mode restrictions.
+Spotify gives personal apps access through Development Mode. Some Spotify
+playlists may be missing, and Spotify only supplies complete track lists
+for playlists you own or can edit as a collaborator. Spotify also restricts some
+artist pages, including the list of an artist’s top tracks.
+[Spotify's Development Mode changes](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
 
-That is all. Playing music on this computer is unaffected. Select **Remove**
-to delete only the personal grant; the shared session stays signed in.
+Spotify Connect playback on this computer has its own approval and
+requires Oxidify to confirm the listener's Premium plan. Spotify omits
+the plan from profiles returned to personal apps, so some accounts may
+be offered alternate local audio. [How Oxidify connects]({{ "/how-it-connects/" | relative_url }}).

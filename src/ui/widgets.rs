@@ -1047,6 +1047,15 @@ fn artist_links(
 
 /// Draws a track row; pushes actions for what the user did.
 pub fn track_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>) {
+    track_row_with_cover(ui, app, row, None);
+}
+
+pub(super) fn track_row_with_cover(
+    ui: &mut Ui,
+    app: &mut App,
+    row: TrackRow<'_>,
+    alternate_cover: Option<&str>,
+) {
     let palette = app.palette;
     let row_height = if row.compact {
         theme::COMPACT_ROW_HEIGHT
@@ -1155,7 +1164,10 @@ pub fn track_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>) {
         paint_cover(
             ui,
             &palette,
-            row.item.image(64),
+            row.item
+                .image(64)
+                .filter(|url| !url.is_empty())
+                .or(alternate_cover),
             cover_rect,
             4.0,
             if row.item.is_track() {

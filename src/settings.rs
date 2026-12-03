@@ -222,6 +222,8 @@ pub struct Settings {
     /// An optional personal Spotify Web API application id. The shared
     /// application remains active for coverage when this is present.
     pub web_client_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) local_playlists: Vec<crate::local_playlists::LocalPlaylist>,
     #[serde(default, skip_serializing_if = "proxy_mode_is_system")]
     pub proxy_mode: ProxyMode,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -323,6 +325,7 @@ impl Default for Settings {
             search_history: Vec::new(),
             show_shortcut_hints: true,
             web_client_id: None,
+            local_playlists: Vec::new(),
             proxy_mode: ProxyMode::System,
             proxy_host: String::new(),
             proxy_port: String::new(),
@@ -419,19 +422,17 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let text = match serde_json::to_string_pretty(self) {
-            Ok(text) => text,
-            Err(error) => {
-                log::warn!("unable to encode settings: {error}");
-                return;
-            }
-        };
-        if let Err(error) = replace_file(path, &text) {
+        if let Err(error) = self.try_save(path) {
             log::warn!("unable to save settings to {}: {error}", path.display());
         }
+    }
+
+    pub(crate) fn try_save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        replace_file(path, &text)
     }
 
     pub fn platform_backend(&self) -> Option<String> {

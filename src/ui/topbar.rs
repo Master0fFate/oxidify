@@ -309,6 +309,7 @@ fn contents_inner(
     if home_button(&mut middle, &palette, matches!(app.page(), Page::Home)).clicked() {
         app.actions.push(Action::Open(Page::Home));
     }
+    let local = app.local_mode();
     let id = egui::Id::unique("global-search");
     let before = app.search.query.clone();
     let selected = egui::TextEdit::load_state(ui.ctx(), id)
@@ -319,7 +320,11 @@ fn contents_inner(
         &palette,
         id,
         &mut app.search.query,
-        "What do you want to play?",
+        if local {
+            "Search your playlists"
+        } else {
+            "What do you want to play?"
+        },
         search_width,
     );
     if app.search.focus_requested {
@@ -374,20 +379,21 @@ fn contents_inner(
     {
         app.actions.push(Action::Open(Page::Settings));
     }
-    let can_refresh = !matches!(app.page(), Page::Settings);
-    if right
-        .add_enabled_ui(can_refresh, |ui| {
-            theme::icon_button(
-                ui,
-                Icon::Refresh,
-                19.0,
-                palette.secondary,
-                palette.text,
-                "Refresh current page",
-            )
-        })
-        .inner
-        .clicked()
+    let can_refresh = !matches!(app.page(), Page::Settings | Page::ImportedPlaylist(_));
+    if !app.local_mode()
+        && right
+            .add_enabled_ui(can_refresh, |ui| {
+                theme::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    19.0,
+                    palette.secondary,
+                    palette.text,
+                    "Refresh current page",
+                )
+            })
+            .inner
+            .clicked()
     {
         app.actions.push(Action::Reload(app.page().clone()));
     }
@@ -413,6 +419,21 @@ fn contents_inner(
 
 fn account_menu(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    if app.local_mode() {
+        if theme::icon_button(
+            ui,
+            Icon::User,
+            19.0,
+            palette.secondary,
+            palette.text,
+            "Connect Spotify",
+        )
+        .clicked()
+        {
+            app.actions.push(Action::ShowSignIn);
+        }
+        return;
+    }
     let (name, avatar) = app
         .user
         .as_ref()

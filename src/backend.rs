@@ -24,6 +24,9 @@ use crate::api::{
     SessionState, TokenProvider, WebTokens,
 };
 use crate::images::{ArtLoader, accent_color};
+use crate::local_playlists::{
+    LocalPlaylistTrack, LocalTrackMatches, spotify_track_url, youtube_music_url,
+};
 use crate::paths::AppDirs;
 use crate::player::{
     Engine, EngineConfig, EngineEvent, Heard, LoadSpec, LocalState, Playback, PlayerCommand,
@@ -41,6 +44,9 @@ const ENGINE_RETRY_DELAYS: [u64; 6] = [5, 15, 60, 120, 300, 600];
 const ENGINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(75);
 const RESUME_WINDOW: Duration = Duration::from_secs(120);
 pub const PLAYLIST_PAGE_SIZE: u32 = 50;
+const LOCAL_MATCH_CONCURRENCY: usize = 3;
+const LOCAL_MATCH_PASSES: u32 = 3;
+const LOCAL_MATCH_REVIEW_SCORE: f32 = 0.35;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AuthStatus {
@@ -106,6 +112,10 @@ pub enum ApiRequest {
         id: String,
         offset: u32,
         generation: u64,
+    },
+    ImportSpotifyPlaylist {
+        id: String,
+        request: u64,
     },
     /// A slice of a playlist read only for who added its songs; the rows
     /// on screen stay untouched.
@@ -325,6 +335,11 @@ pub enum ApiResponse {
         generation: u64,
         result: ApiResult<Page<PlaylistItem>>,
     },
+    SpotifyPlaylistImport {
+        id: String,
+        request: u64,
+        result: ApiResult<Vec<Track>>,
+    },
     PlaylistSample {
         id: String,
         generation: u64,
@@ -455,7 +470,9 @@ pub enum ApiResponse {
 
 pub enum Command {
     /// Start (or restart) the Web API sign-in in the browser.
-    SignIn,
+    SignIn {
+        client_id: String,
+    },
     CancelSignIn,
     /// Drop any search still on its way: the field was cleared.
     CancelSearch,
@@ -480,7 +497,6 @@ pub enum Command {
     Shutdown,
     /// Internal: the Web API browser flow produced a grant.
     WebSignedIn {
-        source: ApiSource,
         attempt: u64,
         token: Box<crate::auth::StoredToken>,
     },
@@ -489,10 +505,10 @@ pub enum Command {
         generation: u64,
         token: Box<crate::auth::StoredToken>,
         user: Box<User>,
+        persist: Option<Arc<WebTokens>>,
     },
     /// Internal: a Web API browser flow or verification ended (success or not).
     SignInEnded {
-        source: ApiSource,
         attempt: u64,
         error: Option<String>,
     },
@@ -549,8 +565,6 @@ pub enum Command {
     },
     /// The words of a track, from LRCLIB.
     Lyrics(Box<LyricsRequest>),
-    /// Add, replace, or remove the optional personal Web API application.
-    ConfigurePersonalWebApp(Option<String>),
     /// Read a playlist's cached items from disk.
     LoadPlaylistCache {
         id: String,
@@ -590,6 +604,10 @@ pub enum Command {
     UserNames(Vec<String>),
     ImportYoutubeCookies(std::path::PathBuf),
     RemoveYoutubeCookies,
+    FindLocalPlaylistMatches {
+        playlist: u64,
+        tracks: Vec<LocalPlaylistTrack>,
+    },
 }
 
 pub struct LyricsRequest {
@@ -619,6 +637,16 @@ pub enum Event {
         color: [u8; 3],
     },
     Error(String),
+    LocalPlaylistMatches {
+        playlist: u64,
+        tracks: Vec<LocalTrackMatches>,
+        failed: Vec<usize>,
+    },
+    LocalPlaylistMatchesProgress {
+        playlist: u64,
+        done: usize,
+        total: usize,
+    },
     /// The result of a GitHub update check, including failures.
     UpdateChecked {
         manual: bool,
@@ -666,11 +694,6 @@ pub enum Event {
     UserName {
         id: String,
         name: Option<String>,
-    },
-    PersonalWebAuthorizing(bool),
-    /// The verified personal Web API app, or `None` when it is disabled.
-    WebApp {
-        client_id: Option<String>,
     },
 }
 
@@ -827,6 +850,8 @@ impl EventSender {
                 | Event::ArtCacheCleared(_)
                 | Event::UpdateChecked { .. }
                 | Event::YoutubeCookies(_)
+                | Event::LocalPlaylistMatches { .. }
+                | Event::LocalPlaylistMatchesProgress { .. }
         );
         self.sender
             .send(EventEnvelope {
@@ -938,7 +963,12 @@ impl Backend {
                     .expect("unable to build the HTTP client")
             }
         };
-        let art = ArtLoader::new(http.clone(), runtime.handle().clone(), dirs.art_cache_dir());
+        let art = ArtLoader::new(
+            http.clone(),
+            runtime.handle().clone(),
+            dirs.art_cache_dir(),
+            dirs.playlist_covers_dir(),
+        );
         let pruning = art.clone();
         runtime.spawn_blocking(move || match pruning.prune_disk_cache() {
             Ok(0) => {}
@@ -1013,7 +1043,9 @@ impl Backend {
         {
             return;
         }
-        let epoch = if matches!(command, Command::SignOut | Command::SignIn) {
+        let changes_session = matches!(&command, Command::SignOut)
+            || matches!(&command, Command::SignIn { client_id } if crate::auth::valid_client_id(client_id));
+        let epoch = if changes_session {
             let _publication = self
                 .epoch
                 .publication
@@ -1063,24 +1095,70 @@ impl Backend {
         self.events
             .try_iter()
             .filter_map(|envelope| {
-                (envelope.epoch.is_none_or(|mine| mine == epoch)
-                    && envelope
-                        .grant
-                        .as_ref()
-                        .is_none_or(|(api, source, generation)| {
-                            api.generation(*source) == *generation
-                        })
-                    && envelope
+                if envelope.epoch.is_some_and(|mine| mine != epoch)
+                    || envelope
                         .engine
                         .as_ref()
-                        .is_none_or(|(current, mine)| current.load(Ordering::SeqCst) == *mine))
-                .then_some(envelope.event)
+                        .is_some_and(|(current, mine)| current.load(Ordering::SeqCst) != *mine)
+                {
+                    return None;
+                }
+                if envelope
+                    .grant
+                    .as_ref()
+                    .is_none_or(|(api, source, generation)| api.generation(*source) == *generation)
+                {
+                    return Some(envelope.event);
+                }
+                let Event::Api(mut response) = envelope.event else {
+                    return None;
+                };
+                let ApiResponse::SpotifyPlaylistImport { result, .. } = response.as_mut() else {
+                    return None;
+                };
+                if !matches!(result, Err(ApiError::SignInExpired { .. })) {
+                    *result = Err(ApiError::PlaylistImportInterrupted);
+                }
+                Some(Event::Api(response))
             })
             .collect()
     }
 
     pub fn art(&self) -> &ArtLoader {
         &self.art
+    }
+
+    pub(crate) fn choose_playlist_cover(
+        &self,
+        ctx: egui::Context,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<u64>, String>>, String> {
+        let art = self.art.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("playlist-cover-picker".into())
+            .spawn(move || {
+                let result = rfd::FileDialog::new()
+                    .set_title("Choose playlist cover")
+                    .add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"])
+                    .pick_file()
+                    .map(|path| art.save_playlist_cover(&path))
+                    .transpose();
+                if let Err(Ok(Some(id))) = sender.send(result) {
+                    art.delete_playlist_cover(id);
+                }
+                ctx.request_repaint();
+            })
+            .map_err(|_| "Couldn’t open the image picker.".to_string())?;
+        Ok(receiver)
+    }
+
+    pub(crate) fn delete_playlist_cover(&self, id: u64) {
+        let art = self.art.clone();
+        let _ = std::thread::Builder::new()
+            .name("remove-playlist-cover".into())
+            .spawn(move || {
+                art.delete_playlist_cover(id);
+            });
     }
 
     pub fn shutdown(&mut self) {
@@ -1108,6 +1186,7 @@ struct Worker {
     http: reqwest::Client,
     api: Arc<ApiGateway>,
     background_api: Arc<tokio::sync::Semaphore>,
+    local_match_resolver: Option<Arc<alternate::Resolver>>,
     /// The halves of the search in flight, aborted when a newer one starts
     /// so stale answers never queue behind the request that matters.
     search_tasks: Vec<tokio::task::AbortHandle>,
@@ -1139,8 +1218,8 @@ struct Worker {
     /// The plan, once the Web API has answered.
     premium: Option<bool>,
     cancel_signin: Option<watch::Sender<bool>>,
-    authorizing_source: Option<ApiSource>,
-    pending_authorization: Option<ApiSource>,
+    web_signin_task: Option<tokio::task::JoinHandle<()>>,
+    expected_personal_account: Option<AccountId>,
     reconnects: Vec<Instant>,
     resume: Option<(LoadSpec, Instant)>,
     engine_retries: usize,
@@ -1191,6 +1270,7 @@ impl Worker {
             background_api: Arc::new(tokio::sync::Semaphore::new(4)),
             search_tasks: Vec::new(),
             update_download: None,
+            local_match_resolver: None,
             top_tracks_writes: Arc::default(),
             http,
             art,
@@ -1215,8 +1295,8 @@ impl Worker {
             signed_in: false,
             premium: None,
             cancel_signin: None,
-            authorizing_source: None,
-            pending_authorization: None,
+            web_signin_task: None,
+            expected_personal_account: None,
             reconnects: Vec::new(),
             resume: None,
             engine_retries: 0,
@@ -1229,8 +1309,15 @@ impl Worker {
     fn emit(&self, event: Event) {
         let mut events = self.events.clone();
         let source = match &event {
-            Event::Auth(_) | Event::Api(_) => Some(ApiSource::Shared),
-            Event::WebApp { .. } | Event::PersonalWebAuthorizing(_) => Some(ApiSource::Personal),
+            Event::Auth(_) | Event::Api(_) => {
+                if self.api.shared_ready() {
+                    Some(ApiSource::Shared)
+                } else if self.api.personal_ready() || self.web_signin_task.is_some() {
+                    Some(ApiSource::Personal)
+                } else {
+                    None
+                }
+            }
             _ => None,
         };
         events.grant =
@@ -1270,6 +1357,7 @@ impl Worker {
                         | Command::DownloadUpdate { .. }
                         | Command::ImportYoutubeCookies(_)
                         | Command::RemoveYoutubeCookies
+                        | Command::FindLocalPlaylistMatches { .. }
                 )
             {
                 if let Command::EngineConnected {
@@ -1303,31 +1391,36 @@ impl Worker {
             }
             match command {
                 Command::Shutdown => break,
-                Command::SignIn => {
+                Command::SignIn { client_id } => {
+                    let client_id = client_id.trim();
+                    if !crate::auth::valid_client_id(client_id) {
+                        let message = "Copy the 32-character Client ID from your own app in Spotify’s dashboard.".into();
+                        if self.signed_in {
+                            self.emit(Event::Error(message));
+                        } else {
+                            self.emit(Event::Auth(AuthStatus::Failed(message)));
+                        }
+                        continue;
+                    }
                     self.connecting_credentials = None;
+                    self.web_client_id = Some(client_id.to_owned());
                     self.signed_in = false;
                     self.premium = None;
                     self.stop_all_engines().await;
                     self.api.clear_all();
-                    if let Some(cancel) = self.cancel_signin.take() {
-                        let _ = cancel.send(true);
-                    }
-                    self.authorizing_source = None;
-                    self.pending_authorization = None;
-                    self.sign_in();
+                    self.cancel_web_attempt().await;
+                    self.expected_personal_account = None;
+                    self.sign_in_personal(client_id);
                 }
                 Command::CancelSignIn => {
+                    if self.signed_in {
+                        continue;
+                    }
                     self.authorization_attempt += 1;
-                    self.playback_attempt += 1;
-                    if let Some(cancel) = self.cancel_signin.take() {
-                        let _ = cancel.send(true);
-                    }
-                    if let Some(source) = self.authorizing_source.take()
-                        && matches!(self.api.state(source), SessionState::Authorizing)
-                    {
-                        self.api.clear(source);
-                    }
-                    self.pending_authorization = None;
+                    self.cancel_web_attempt().await;
+                    self.api.clear_all();
+                    self.expected_personal_account = None;
+                    self.emit(Event::Auth(AuthStatus::SignedOut));
                 }
                 Command::SignOut => self.sign_out().await,
                 Command::AuthorizePlayback => {
@@ -1353,9 +1446,10 @@ impl Worker {
                     self.dispatch(request);
                 }
                 Command::ApiCompleted { identity, response } => {
-                    if identity.is_none_or(|(source, generation)| {
+                    let current = identity.is_none_or(|(source, generation)| {
                         self.api.generation(source) == generation
-                    }) {
+                    });
+                    if current {
                         observe_playlists(&self.api, &response);
                         if let ApiResponse::Me(result) = response.as_ref() {
                             let premium = result
@@ -1373,6 +1467,10 @@ impl Worker {
                                 });
                             }
                         }
+                    }
+                    if current
+                        || matches!(response.as_ref(), ApiResponse::SpotifyPlaylistImport { .. })
+                    {
                         let mut events = self.events.clone();
                         events.grant = identity.map(|(source, generation)| {
                             (Arc::clone(&self.api), source, generation)
@@ -1382,29 +1480,10 @@ impl Worker {
                     }
                 }
                 Command::Accent { url } => self.accent(url),
-                Command::WebSignedIn {
-                    source,
-                    attempt,
-                    token,
-                } => {
-                    if self.authorizing_source == Some(source)
-                        && attempt == self.authorization_attempt
-                    {
-                        if self
-                            .cancel_signin
-                            .as_ref()
-                            .is_some_and(|cancel| *cancel.borrow())
-                        {
-                            if matches!(self.api.state(source), SessionState::Authorizing) {
-                                self.api.clear(source);
-                            }
-                            if source == ApiSource::Shared {
-                                self.emit(Event::Auth(AuthStatus::SignedOut));
-                            }
-                            self.finish_authorization(source);
-                        } else {
-                            self.on_web_signed_in(source, *token, true);
-                        }
+                Command::WebSignedIn { attempt, token } => {
+                    if self.web_signin_task.is_some() && attempt == self.authorization_attempt {
+                        self.on_web_signed_in(ApiSource::Personal, *token, true);
+                        self.emit(Event::Auth(AuthStatus::Connecting));
                     }
                 }
                 Command::WebVerified {
@@ -1412,27 +1491,35 @@ impl Worker {
                     generation,
                     token,
                     user,
-                } => self.on_web_verified(source, generation, *token, *user),
+                    persist,
+                } => self.on_web_verified(source, generation, *token, *user, persist),
                 Command::WebVerificationFailed {
                     source,
                     generation,
                     error,
                 } => {
                     if self.api.clear_if_current(source, generation) {
-                        let message = match source {
-                            ApiSource::Shared => format!("Shared Spotify sign-in failed: {error}"),
-                            ApiSource::Personal => {
-                                format!("Personal app authorization failed: {error}")
+                        if matches!(error, ApiError::SignInExpired { .. }) {
+                            self.events.scope.publish(|| {
+                                crate::auth::StoredToken::remove(&self.token_path(source));
+                            });
+                        }
+                        let other_available = self.api.account().is_some();
+                        let restoring_personal = source == ApiSource::Shared
+                            && !self.signed_in
+                            && self.restore_personal_session();
+                        if !other_available && !restoring_personal {
+                            if self.signed_in {
+                                self.signed_in = false;
+                                self.premium = None;
+                                self.stop_all_engines().await;
                             }
-                        };
-                        if source == ApiSource::Shared || self.api.account().is_none() {
-                            self.emit(Event::Auth(AuthStatus::Failed(message.clone())));
+                            self.emit(Event::Auth(AuthStatus::Failed(web_sign_in_error(
+                                source, &error,
+                            ))));
+                        } else if source == ApiSource::Personal {
+                            self.emit(Event::Error(web_sign_in_error(source, &error)));
                         }
-                        if source == ApiSource::Personal {
-                            self.emit(Event::WebApp { client_id: None });
-                            self.emit(Event::PersonalWebAuthorizing(false));
-                        }
-                        self.emit(Event::Error(message));
                         self.finish_authorization(source);
                     }
                 }
@@ -1452,9 +1539,6 @@ impl Worker {
                         {
                             self.connect_engine(Credentials::with_access_token(access_token));
                         }
-                        if let Some(pending) = self.pending_authorization.take() {
-                            self.sign_in_source(pending);
-                        }
                     }
                 }
                 Command::EngineConnected {
@@ -1463,27 +1547,14 @@ impl Worker {
                     credentials,
                     error,
                 } => self.on_engine_connected(generation, *engine, credentials, error),
-                Command::SignInEnded {
-                    source,
-                    attempt,
-                    error,
-                } => {
-                    if self.authorizing_source == Some(source)
-                        && attempt == self.authorization_attempt
-                    {
-                        if matches!(self.api.state(source), SessionState::Authorizing) {
-                            self.api.clear(source);
-                        }
-                        if source == ApiSource::Shared {
-                            self.emit(Event::Auth(AuthStatus::SignedOut));
-                        }
-                        if source == ApiSource::Personal {
-                            self.emit(Event::WebApp { client_id: None });
-                        }
-                        if let Some(error) = error {
-                            self.emit(Event::Error(format!("Sign-in failed: {error}")));
-                        }
-                        self.finish_authorization(source);
+                Command::SignInEnded { attempt, error } => {
+                    if self.web_signin_task.is_some() && attempt == self.authorization_attempt {
+                        self.api.clear(ApiSource::Personal);
+                        self.emit(Event::Auth(match error {
+                            Some(error) => AuthStatus::Failed(error),
+                            None => AuthStatus::SignedOut,
+                        }));
+                        self.finish_authorization(ApiSource::Personal);
                     }
                 }
                 Command::RetryEngine { generation } => self.retry_engine(generation),
@@ -1495,9 +1566,6 @@ impl Worker {
                         } else {
                             LocalPlayback::Failed(error)
                         }));
-                        if let Some(pending) = self.pending_authorization.take() {
-                            self.sign_in_source(pending);
-                        }
                     }
                 }
                 Command::AccountChecked {
@@ -1548,13 +1616,13 @@ impl Worker {
                 Command::ClearHistory { revision } => self.clear_history(account, epoch, revision),
                 Command::ImportYoutubeCookies(path) => self.change_youtube_cookies(Some(path)),
                 Command::RemoveYoutubeCookies => self.change_youtube_cookies(None),
+                Command::FindLocalPlaylistMatches { playlist, tracks } => {
+                    self.find_local_playlist_matches(playlist, tracks);
+                }
                 Command::StoreLikedCache(items) => {
                     self.store_library_cache(account, "liked.json", &items)
                 }
                 Command::UserNames(ids) => self.fetch_user_names(ids),
-                Command::ConfigurePersonalWebApp(client_id) => {
-                    self.configure_personal_web_app(client_id)
-                }
             }
         }
         self.stop_all_engines().await;
@@ -1591,7 +1659,7 @@ impl Worker {
     async fn stop_all_engines(&mut self) {
         self.restart_pending = false;
         self.playback_attempt += 1;
-        if self.authorizing_source.is_none()
+        if self.web_signin_task.is_none()
             && let Some(cancel) = self.cancel_signin.take()
         {
             let _ = cancel.send(true);
@@ -1616,30 +1684,45 @@ impl Worker {
     /// by the interface after it receives the same `/me` response.
     fn restore_session(&mut self) {
         self.migrate_legacy_token();
-        match crate::auth::StoredToken::load(&self.dirs.shared_web_token_file()) {
-            Some(token) if token.has_scopes(crate::auth::WEB_SCOPES) => {
-                self.emit(Event::Auth(AuthStatus::Connecting));
-                self.on_web_signed_in(ApiSource::Shared, token, false);
-            }
-            Some(_) => self.emit(Event::Auth(AuthStatus::Failed(
-                "Oxidify needs one more Spotify permission. Please sign in again.".into(),
-            ))),
-            None => self.emit(Event::Auth(AuthStatus::SignedOut)),
+        if let Some(token) = crate::auth::StoredToken::load(&self.dirs.shared_web_token_file())
+            .filter(|token| token.has_scopes(crate::auth::WEB_SCOPES))
+        {
+            self.emit(Event::Auth(AuthStatus::Connecting));
+            self.on_web_signed_in(ApiSource::Shared, token, false);
+        } else if !self.restore_personal_session() {
+            self.emit(Event::Auth(AuthStatus::SignedOut));
         }
-        let personal = self.web_client_id.as_deref().and_then(|client_id| {
+    }
+
+    fn restore_personal_session(&mut self) -> bool {
+        let shared_session = self.api.state(ApiSource::Shared);
+        let Some(token) = self.web_client_id.as_deref().and_then(|client_id| {
             crate::auth::StoredToken::load(&self.dirs.personal_web_token_file())
                 .filter(|token| token.client_id == client_id)
-        });
-        match personal {
-            Some(token) if token.has_scopes(crate::auth::WEB_SCOPES) => {
-                self.on_web_signed_in(ApiSource::Personal, token, false);
+                .filter(|token| {
+                    shared_session.account().is_some() || token.verified_account.is_some()
+                })
+        }) else {
+            return false;
+        };
+        if !token.has_scopes(crate::auth::WEB_SCOPES) {
+            let message = "Your Spotify permissions changed. Sign in again to update them.".into();
+            if self.signed_in {
+                self.emit(Event::Error(message));
+            } else {
+                self.emit(Event::Auth(AuthStatus::Failed(message)));
             }
-            Some(_) => self.emit(Event::Error(
-                "Spotify permissions changed for your personal app. Authorize it again in Settings, under Account."
-                    .into(),
-            )),
-            None => {}
+            return true;
         }
+        if !self.signed_in {
+            self.emit(Event::Auth(AuthStatus::Connecting));
+        }
+        self.expected_personal_account = match shared_session {
+            SessionState::Ready { account } => Some(account),
+            _ => None,
+        };
+        self.on_web_signed_in(ApiSource::Personal, token, false);
+        true
     }
 
     fn migrate_legacy_token(&self) {
@@ -1665,26 +1748,21 @@ impl Worker {
         token: crate::auth::StoredToken,
         persist: bool,
     ) {
+        let persist =
+            persist || (source == ApiSource::Personal && token.verified_account.is_none());
         let tokens = WebTokens::new(
             self.http.clone(),
-            token.clone(),
+            token,
             self.token_path(source),
             source,
             self.api.generation_arc(source),
         );
+        if persist {
+            tokens.defer_persistence();
+        }
         let generation = self
             .api
-            .begin_verification(source, TokenProvider::Web(tokens));
-        if persist {
-            match self.events.scope.publish(|| {
-                self.api
-                    .persist_token(source, generation, &token, &self.token_path(source))
-            }) {
-                None | Some(Ok(false)) => return,
-                Some(Err(error)) => log::warn!("unable to save the Spotify sign-in: {error}"),
-                Some(Ok(true)) => {}
-            }
-        }
+            .begin_verification(source, TokenProvider::Web(Arc::clone(&tokens)));
         let client = self.api.verification_client(source);
         let gateway = Arc::clone(&self.api);
         let commands = self.commands.clone();
@@ -1700,12 +1778,18 @@ impl Worker {
                         let _ = commands.send(Command::WebVerified {
                             source,
                             generation,
-                            token: Box::new(token),
+                            token: Box::new(tokens.verified_snapshot(&user.id).await),
                             user: Box::new(user),
+                            persist: persist.then_some(tokens),
                         });
                         return;
                     }
-                    Err(error @ ApiError::SignInExpired { .. }) => break error,
+                    Err(
+                        error @ (ApiError::SignInExpired { .. }
+                        | ApiError::QuotaExhausted
+                        | ApiError::RateLimited
+                        | ApiError::Decode(_)),
+                    ) => break error,
                     Err(error) if error.status().is_some_and(|status| status < 500) => break error,
                     Err(error) => {
                         log::warn!("Spotify sign-in verification will retry: {error}");
@@ -1731,6 +1815,7 @@ impl Worker {
         generation: u64,
         token: crate::auth::StoredToken,
         user: User,
+        persist: Option<Arc<WebTokens>>,
     ) {
         if self.api.generation(source) != generation
             || !matches!(self.api.state(source), SessionState::Authorizing)
@@ -1741,9 +1826,34 @@ impl Worker {
             && self.web_client_id.as_deref() != Some(token.client_id.as_str())
         {
             self.api.clear(source);
-            self.emit(Event::Error(
-                "the personal app authorization no longer matches the configured client id".into(),
-            ));
+            self.web_sign_in_failed(
+                "The Client ID changed during sign-in. Please try again.".into(),
+            );
+            self.finish_authorization(source);
+            return;
+        }
+        if token
+            .verified_account
+            .as_deref()
+            .is_some_and(|id| id != user.id)
+        {
+            self.api.clear(source);
+            self.web_sign_in_failed(
+                "The saved sign-in belongs to a different Spotify account. Please sign in again."
+                    .into(),
+            );
+            self.finish_authorization(source);
+            return;
+        }
+        let expected_account = self
+            .expected_personal_account
+            .as_ref()
+            .filter(|_| source == ApiSource::Personal);
+        if expected_account.is_some_and(|account| account.as_str() != user.id) {
+            self.api.clear(source);
+            self.web_sign_in_failed(
+                "Sign in to the same Spotify account you already use in Oxidify.".into(),
+            );
             self.finish_authorization(source);
             return;
         }
@@ -1752,113 +1862,105 @@ impl Worker {
                 .install_if_current(source, generation, AccountId::new(user.id.clone()))
         {
             self.api.clear(source);
-            if source == ApiSource::Shared {
+            if self.signed_in {
+                self.emit(Event::Error(error.to_string()));
+            } else {
                 self.emit(Event::Auth(AuthStatus::Failed(error.to_string())));
             }
-            self.emit(Event::Error(error.to_string()));
             self.finish_authorization(source);
             return;
         }
-        match source {
-            ApiSource::Shared => {
-                if self.authorizing_source == Some(source) {
-                    self.events.scope.publish(|| {
-                        let _ = std::fs::remove_file(
-                            self.dirs.credentials_dir().join("credentials.json"),
-                        );
-                    });
+        if let Some(tokens) = persist {
+            match self.events.scope.publish(|| -> anyhow::Result<bool> {
+                if !self.signed_in && expected_account.is_none() {
+                    for path in [
+                        self.dirs.credentials_dir().join("credentials.json"),
+                        self.dirs.shared_web_token_file(),
+                        self.dirs.legacy_web_token_file(),
+                    ] {
+                        if let Err(error) = std::fs::remove_file(path)
+                            && error.kind() != std::io::ErrorKind::NotFound
+                        {
+                            return Err(error.into());
+                        }
+                    }
                 }
-                self.signed_in = true;
-                self.emit(Event::Auth(AuthStatus::Connected {
-                    username: user.name().to_string(),
-                }));
-                self.emit(Event::Api(Box::new(ApiResponse::Me(Ok(user.clone())))));
-                let premium = user
-                    .product
-                    .as_deref()
-                    .map(|product| crate::app::is_confirmed_premium_product(Some(product)));
-                self.on_account_checked(premium);
-            }
-            ApiSource::Personal => {
-                self.emit(Event::WebApp {
-                    client_id: Some(token.client_id),
-                });
+                self.api
+                    .persist_token(source, generation, &token, &self.token_path(source))
+            }) {
+                None | Some(Ok(false)) => return,
+                Some(Err(error)) => {
+                    log::warn!("unable to save the Spotify sign-in: {error}");
+                    self.api.clear(source);
+                    self.web_sign_in_failed("Oxidify couldn’t save your Spotify sign-in. Check that it can write to your app data folder, then try again.".into());
+                    self.finish_authorization(source);
+                    return;
+                }
+                Some(Ok(true)) => tokens.enable_persistence(),
             }
         }
+        if !self.signed_in {
+            self.signed_in = true;
+            self.emit(Event::Auth(AuthStatus::Connected {
+                username: user.name().to_string(),
+            }));
+            let premium = user
+                .product
+                .as_deref()
+                .map(|product| crate::app::is_confirmed_premium_product(Some(product)));
+            self.emit(Event::Api(Box::new(ApiResponse::Me(Ok(user)))));
+            self.on_account_checked(premium);
+        }
         self.finish_authorization(source);
+        if source == ApiSource::Shared
+            && self.api.state(ApiSource::Personal) == SessionState::Unavailable
+        {
+            self.restore_personal_session();
+        }
+    }
+
+    async fn cancel_web_attempt(&mut self) {
+        if let Some(cancel) = self.cancel_signin.take() {
+            let _ = cancel.send(true);
+        }
+        if let Some(task) = self.web_signin_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
     }
 
     fn finish_authorization(&mut self, source: ApiSource) {
-        if self.authorizing_source != Some(source) {
-            return;
-        }
-        if source == ApiSource::Personal {
-            self.emit(Event::PersonalWebAuthorizing(false));
-        }
-        self.cancel_signin = None;
-        self.authorizing_source = None;
-        if let Some(pending) = self.pending_authorization.take() {
-            self.sign_in_source(pending);
+        if source == ApiSource::Personal && self.web_signin_task.take().is_some() {
+            self.cancel_signin = None;
         }
     }
 
-    fn sign_in(&mut self) {
-        self.sign_in_source(ApiSource::Shared);
-    }
-
-    fn sign_in_source(&mut self, source: ApiSource) {
-        if self.cancel_signin.is_some() {
-            return;
-        }
-        let grant = match source {
-            ApiSource::Shared => crate::auth::Grant::shared_web_api(),
-            ApiSource::Personal => {
-                let Some(client_id) = self.web_client_id.as_deref() else {
-                    return;
-                };
-                match crate::auth::Grant::personal_web_api(client_id) {
-                    Ok(grant) => grant,
-                    Err(error) => {
-                        self.emit(Event::Error(error.to_string()));
-                        return;
-                    }
-                }
+    fn sign_in_personal(&mut self, client_id: &str) {
+        let grant = match crate::auth::Grant::personal_web_api(client_id) {
+            Ok(grant) => grant,
+            Err(error) => {
+                self.web_sign_in_failed(error.to_string());
+                return;
             }
         };
         let listener = match crate::auth::bind_redirect(grant.redirect_port) {
             Ok(listener) => listener,
             Err(error) => {
-                match source {
-                    ApiSource::Shared => {
-                        self.emit(Event::Auth(AuthStatus::Failed(error.to_string())));
-                    }
-                    ApiSource::Personal => {
-                        self.emit(Event::PersonalWebAuthorizing(false));
-                        self.emit(Event::Error(error.to_string()));
-                    }
-                }
+                self.web_sign_in_failed(error.to_string());
                 return;
             }
         };
         let flow = crate::auth::begin(grant.clone());
+        let url = flow.url.clone();
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.cancel_signin = Some(cancel_tx);
-        self.authorizing_source = Some(source);
         self.authorization_attempt += 1;
         let attempt = self.authorization_attempt;
-        self.api.clear(source);
-        self.api.set_state(source, SessionState::Authorizing);
-        if source == ApiSource::Personal {
-            self.emit(Event::PersonalWebAuthorizing(true));
-        }
-        if source == ApiSource::Shared {
-            self.emit(Event::Auth(AuthStatus::WaitingForBrowser {
-                url: flow.url.clone(),
-            }));
-        }
+        self.api
+            .set_state(ApiSource::Personal, SessionState::Authorizing);
         let http = self.http.clone();
         let commands = self.commands.clone();
-        tokio::spawn(async move {
+        self.web_signin_task = Some(tokio::spawn(async move {
             let result = async {
                 if let Err(error) = open::that_detached(&flow.url) {
                     log::warn!("unable to open a browser: {error}");
@@ -1872,7 +1974,6 @@ impl Worker {
             match result {
                 Ok(token) => {
                     let _ = commands.send(Command::WebSignedIn {
-                        source,
                         attempt,
                         token: Box::new(token),
                     });
@@ -1880,54 +1981,18 @@ impl Worker {
                 Err(error) => {
                     let message = error.to_string();
                     let error = (!message.contains("cancelled")).then_some(message);
-                    let _ = commands.send(Command::SignInEnded {
-                        source,
-                        attempt,
-                        error,
-                    });
+                    let _ = commands.send(Command::SignInEnded { attempt, error });
                 }
             }
-        });
+        }));
+        self.emit(Event::Auth(AuthStatus::WaitingForBrowser { url }));
     }
 
-    fn configure_personal_web_app(&mut self, client_id: Option<String>) {
-        if let Some(source) = self.authorizing_source
-            && self
-                .api
-                .verification_client(source)
-                .identity()
-                .is_some_and(|(_, generation)| self.api.generation(source) == generation)
-        {
-            if let Some(cancel) = self.cancel_signin.take() {
-                let _ = cancel.send(true);
-            }
-            self.authorization_attempt += 1;
-            self.api.clear(source);
-            if source == ApiSource::Shared {
-                self.emit(Event::Auth(AuthStatus::SignedOut));
-            }
-            self.authorizing_source = None;
-            self.pending_authorization = None;
-        }
-        let authorization_in_flight = if let Some(cancel) = self.cancel_signin.as_ref() {
-            let _ = cancel.send(true);
-            true
+    fn web_sign_in_failed(&self, message: String) {
+        if self.signed_in {
+            self.emit(Event::Error(message));
         } else {
-            false
-        };
-        self.web_client_id = client_id;
-        self.api
-            .clear_and_remove(ApiSource::Personal, &self.dirs.personal_web_token_file());
-        self.emit(Event::PersonalWebAuthorizing(self.web_client_id.is_some()));
-        self.emit(Event::WebApp { client_id: None });
-        if self.web_client_id.is_some() {
-            if authorization_in_flight {
-                self.pending_authorization = Some(ApiSource::Personal);
-            } else {
-                self.sign_in_source(ApiSource::Personal);
-            }
-        } else {
-            self.pending_authorization = None;
+            self.emit(Event::Auth(AuthStatus::Failed(message)));
         }
     }
 
@@ -1936,11 +2001,8 @@ impl Worker {
         self.signed_in = false;
         self.premium = None;
         self.stop_all_engines().await;
-        if let Some(cancel) = self.cancel_signin.take() {
-            let _ = cancel.send(true);
-        }
-        self.authorizing_source = None;
-        self.pending_authorization = None;
+        self.cancel_web_attempt().await;
+        self.expected_personal_account = None;
         self.api.clear_all();
         self.api
             .clear_and_remove(ApiSource::Shared, &self.dirs.shared_web_token_file());
@@ -2023,12 +2085,15 @@ impl Worker {
         // Metadata for matches comes from the Spotify Web API catalog.
         // Only the catalog client is handed over; Spotify tokens never
         // reach Piped, yt-dlp, or any other alternate provider.
-        let Ok(api) = self.api.client_for(Operation::Catalog) else {
-            self.emit(Event::Playback(LocalPlayback::Failed(
-                "Alternate playback needs a Spotify sign-in first.".into(),
-            )));
-            return;
-        };
+        let api = self.api.client_for(Operation::Catalog).unwrap_or_else(|_| {
+            Arc::new(crate::api::ApiClient::new(
+                self.http.clone(),
+                Arc::new(crate::api::NetActivity::default()),
+                20,
+                50,
+                crate::api::ApiSource::Personal,
+            ))
+        });
         let config = self.alternate_config.clone();
         let http = self.http.clone();
         let notify = self.engine_notify();
@@ -2448,7 +2513,7 @@ impl Worker {
         if premium != Some(true) {
             self.restart_pending = false;
             self.playback_attempt += 1;
-            if self.authorizing_source.is_none()
+            if self.web_signin_task.is_none()
                 && let Some(cancel) = self.cancel_signin.take()
             {
                 let _ = cancel.send(true);
@@ -2847,15 +2912,24 @@ impl Worker {
         }
     }
 
-    /// A search goes out as two requests at once: the catalogue, which a
-    /// personal app answers quickly, and the playlists, which only the
-    /// shared app may look for. Each half shows as it lands, and a newer
-    /// search aborts both halves of the older one.
     fn search(&mut self, query: String, serial: u64) {
         self.cancel_search();
         if query.trim().is_empty() {
             return;
         }
+        if self.api.personal_ready() && !self.api.shared_ready() {
+            let combined = self.dispatch(ApiRequest::Search { query, serial });
+            self.search_tasks.push(combined);
+        } else {
+            self.search_split(query, serial);
+        }
+    }
+
+    /// A search goes out as two requests at once: the catalogue, which a
+    /// personal app answers quickly, and the playlists, which only the
+    /// shared app may look for. Each half shows as it lands, and a newer
+    /// search aborts both halves of the older one.
+    fn search_split(&mut self, query: String, serial: u64) {
         let catalogue = self.dispatch(ApiRequest::SearchCatalogue {
             query: query.clone(),
             serial,
@@ -2895,8 +2969,16 @@ impl Worker {
         };
         let cache_writes = Arc::clone(&self.top_tracks_writes);
         let cache_epoch = cache_account.as_ref().map(|_| cache_writes.begin());
+        let importing = matches!(&request, ApiRequest::ImportSpotifyPlaylist { .. });
         tokio::spawn(async move {
-            if !events.current() {
+            let current = || {
+                if importing {
+                    events.scope.current()
+                } else {
+                    events.current()
+                }
+            };
+            if !current() {
                 return;
             }
             if let (
@@ -2922,11 +3004,12 @@ impl Worker {
             } else {
                 None
             };
-            if !events.current() {
+            if !current() {
                 return;
             }
-            let (response, expired) = handle(selected, request).await;
-            if !events.current() {
+            let combined_search = matches!(request, ApiRequest::Search { .. });
+            let (mut response, expired) = handle(selected, request).await;
+            if !current() {
                 return;
             }
             if let (
@@ -2965,12 +3048,41 @@ impl Worker {
                         generation,
                     },
                 });
-                return;
+                if !importing {
+                    return;
+                }
             }
+            let playlists = if combined_search
+                && let ApiResponse::SearchCatalogue {
+                    query,
+                    serial,
+                    result,
+                } = &mut response
+            {
+                Some(ApiResponse::SearchPlaylists {
+                    query: query.clone(),
+                    serial: *serial,
+                    result: result
+                        .as_mut()
+                        .map(|results| SearchResults {
+                            playlists: results.playlists.take(),
+                            ..SearchResults::default()
+                        })
+                        .map_err(|error| error.clone()),
+                })
+            } else {
+                None
+            };
             let _ = commands.send(Command::ApiCompleted {
                 identity,
                 response: Box::new(response),
             });
+            if let Some(playlists) = playlists {
+                let _ = commands.send(Command::ApiCompleted {
+                    identity,
+                    response: Box::new(playlists),
+                });
+            }
         })
         .abort_handle()
     }
@@ -2991,6 +3103,232 @@ impl Worker {
                 }
             }
         });
+    }
+
+    fn find_local_playlist_matches(&mut self, playlist: u64, tracks: Vec<LocalPlaylistTrack>) {
+        let count = tracks.len();
+        let resolver = match self.local_match_resolver.as_ref() {
+            Some(resolver) => Arc::clone(resolver),
+            None => {
+                let started = alternate::Resolver::from_config(
+                    &self.alternate_config,
+                    &self.dirs,
+                    self.http.clone(),
+                    self.proxy.clone(),
+                );
+                match started {
+                    Ok(resolver) => {
+                        let resolver = Arc::new(resolver);
+                        self.local_match_resolver = Some(Arc::clone(&resolver));
+                        resolver
+                    }
+                    Err(error) => {
+                        self.emit(Event::LocalPlaylistMatches {
+                            playlist,
+                            tracks: empty_local_playlist_matches(count),
+                            failed: (0..count).collect(),
+                        });
+                        self.emit(Event::Error(format!(
+                            "Couldn’t start YouTube search: {error}"
+                        )));
+                        return;
+                    }
+                }
+            }
+        };
+        let http = self.http.clone();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        tokio::spawn(async move {
+            let deferred: Vec<(usize, LocalPlaylistTrack)> = tracks
+                .into_iter()
+                .enumerate()
+                .filter(|(_, track)| track.selected.is_none())
+                .collect();
+            let total = deferred.len();
+            let mut replies = empty_local_playlist_matches(count);
+            let mut failed = Vec::new();
+            let mut done = 0;
+            let mut deferred = deferred;
+            for pass in 0..LOCAL_MATCH_PASSES {
+                if pass > 0 {
+                    tokio::time::sleep(Duration::from_secs(3 * u64::from(pass))).await;
+                }
+                let mut tasks = tokio::task::JoinSet::new();
+                let mut in_flight: std::collections::HashMap<tokio::task::Id, usize> =
+                    std::collections::HashMap::new();
+                let mut queue: std::collections::VecDeque<_> = deferred.into_iter().collect();
+                let mut retry = Vec::new();
+                loop {
+                    while tasks.len() < LOCAL_MATCH_CONCURRENCY
+                        && let Some((index, track)) = queue.pop_front()
+                    {
+                        let resolver = Arc::clone(&resolver);
+                        let http = http.clone();
+                        let task = tasks.spawn(async move {
+                            let (reply, refused) =
+                                find_local_track_match(&http, &resolver, track.clone()).await;
+                            (index, track, reply, refused)
+                        });
+                        in_flight.insert(task.id(), index);
+                    }
+                    let settled = match tasks.join_next_with_id().await {
+                        Some(Ok((id, (index, track, reply, refused)))) => {
+                            in_flight.remove(&id);
+                            if refused && pass + 1 < LOCAL_MATCH_PASSES {
+                                retry.push((index, track));
+                                None
+                            } else {
+                                Some((index, reply, refused))
+                            }
+                        }
+                        Some(Err(error)) => in_flight
+                            .remove(&error.id())
+                            .map(|index| (index, empty_local_track_matches(), true)),
+                        None => break,
+                    };
+                    if let Some((index, reply, refused)) = settled {
+                        if refused {
+                            failed.push(index);
+                        }
+                        replies[index] = reply;
+                        done += 1;
+                        let _ = events.send(Event::LocalPlaylistMatchesProgress {
+                            playlist,
+                            done,
+                            total,
+                        });
+                        waker.wake();
+                    }
+                }
+                deferred = retry;
+                if deferred.is_empty() {
+                    break;
+                }
+            }
+            failed.sort_unstable();
+            let refused = failed.len();
+            let _ = events.send(Event::LocalPlaylistMatches {
+                playlist,
+                tracks: replies,
+                failed,
+            });
+            if refused > 0 {
+                let _ = events.send(Event::Error(format!(
+                    "YouTube was busy: {refused} song{} couldn’t be searched. Choose Find matches again in a minute.",
+                    if refused == 1 { "" } else { "s" }
+                )));
+            }
+            waker.wake();
+        });
+    }
+}
+
+fn empty_local_track_matches() -> LocalTrackMatches {
+    LocalTrackMatches {
+        title: None,
+        candidates: Vec::new(),
+        selected: None,
+    }
+}
+
+fn empty_local_playlist_matches(count: usize) -> Vec<LocalTrackMatches> {
+    std::iter::repeat_with(empty_local_track_matches)
+        .take(count)
+        .collect()
+}
+
+async fn find_local_track_match(
+    http: &reqwest::Client,
+    resolver: &alternate::Resolver,
+    track: LocalPlaylistTrack,
+) -> (LocalTrackMatches, bool) {
+    let mut reply = empty_local_track_matches();
+    let missing_title = track.title.trim().is_empty();
+    let title = if missing_title {
+        let Some(url) = track.spotify_id.as_deref().and_then(spotify_track_url) else {
+            return (reply, true);
+        };
+        let Some(title) = spotify_oembed_title(http, &url).await else {
+            return (reply, true);
+        };
+        title
+    } else {
+        track.title
+    };
+    let query = alternate::TrackQuery {
+        title,
+        artists: track
+            .artist
+            .filter(|artist| !artist.trim().is_empty())
+            .into_iter()
+            .collect(),
+        duration_ms: track.duration_ms,
+    };
+    let found = resolver.search(&query, LOCAL_MATCH_REVIEW_SCORE).await;
+    let failed = found.is_err();
+    if let Ok(mut candidates) = found {
+        candidates.retain(|candidate| youtube_music_url(&candidate.id).is_some());
+        let assessment = alternate::assess_match(&query, candidates);
+        if !missing_title && !query.artists.is_empty() {
+            reply.selected = assessment.selected;
+        }
+        reply.candidates = assessment.candidates;
+    }
+    if missing_title {
+        reply.title = Some(query.title);
+    }
+    (reply, failed)
+}
+
+async fn spotify_oembed_title(http: &reqwest::Client, url: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct SpotifyEmbed {
+        title: String,
+    }
+
+    let embed: SpotifyEmbed = http
+        .get("https://open.spotify.com/oembed")
+        .query(&[("url", url)])
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let title = embed.title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+fn web_sign_in_error(source: ApiSource, error: &ApiError) -> String {
+    match error {
+        ApiError::QuotaExhausted => "This Spotify app has reached its request limit. Try again after Spotify resets it.".into(),
+        ApiError::RateLimited => "Spotify is getting too many requests right now. Wait a minute and try again.".into(),
+        ApiError::Status { status: 403, message } if source == ApiSource::Personal => personal_profile_denied(message).into(),
+        _ if source == ApiSource::Shared => "Your previous Spotify sign-in no longer works. Use your own Spotify app to sign in again.".into(),
+        _ => format!("Spotify sign-in failed. {error}"),
+    }
+}
+
+fn personal_profile_denied(message: &str) -> &'static str {
+    let message = message.to_ascii_lowercase();
+    if message.contains("user is not registered")
+        || message.contains("user may not be registered")
+        || message.contains("user not registered")
+    {
+        "Spotify says this account needs access. Open Spotify Dashboard → your app’s Settings → User Management. Add the email shown on your Spotify Account page, or ask the app owner to add it. Then sign in with that same account in your browser."
+    } else if message.contains("active premium subscription required for the owner") {
+        "Spotify says the app owner needs active Premium. Check the owner’s Spotify plan, then sign in again."
+    } else if message.contains("insufficient scope")
+        || message.contains("insufficient client scope")
+        || message.contains("insufficient_scope")
+    {
+        "Spotify says this sign-in is missing a permission. Sign in again and approve access when Spotify asks."
+    } else {
+        "Spotify refused to share your profile (403). Check that Web API is selected, the app owner has active Premium, and the account in your browser matches the one in Spotify Dashboard → your app’s Settings → User Management. On Spotify Free, or without a Premium app owner, import your playlists by signing in with your Spotify account instead; that needs no app."
     }
 }
 
@@ -3052,7 +3390,9 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::SearchPlaylists { .. } => Operation::PlaylistSearch,
         ApiRequest::SearchCatalogue { .. } => Operation::Catalog,
         ApiRequest::Playlist { id, .. } => Operation::PlaylistMetadata(api.playlist_access(id)),
-        ApiRequest::PlaylistItems { id, .. } | ApiRequest::PlaylistSample { id, .. } => {
+        ApiRequest::PlaylistItems { id, .. }
+        | ApiRequest::PlaylistSample { id, .. }
+        | ApiRequest::ImportSpotifyPlaylist { id, .. } => {
             Operation::PlaylistItems(api.playlist_access(id))
         }
         ApiRequest::UpdatePlaylist { id, .. } | ApiRequest::FollowPlaylist { id, .. } => {
@@ -3063,9 +3403,10 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
         | ApiRequest::ReorderPlaylist { playlist_id, .. } => {
             Operation::PlaylistMutation(api.playlist_access(playlist_id))
         }
-        ApiRequest::Recommendations { .. }
-        | ApiRequest::ArtistTopTracks { .. }
-        | ApiRequest::RelatedArtists { .. } => Operation::UnsupportedDevelopmentMode,
+        ApiRequest::Recommendations { .. } | ApiRequest::RelatedArtists { .. } => {
+            Operation::UnsupportedDevelopmentMode
+        }
+        ApiRequest::ArtistTopTracks { .. } => Operation::ArtistTopTracks,
         ApiRequest::Artist { .. }
         | ApiRequest::ArtistAlbums { .. }
         | ApiRequest::Album { .. }
@@ -3109,6 +3450,11 @@ fn observe_playlists(api: &ApiGateway, response: &ApiResponse) {
             ..
         }
         | ApiResponse::PlaylistItems {
+            id,
+            result: Err(error),
+            ..
+        }
+        | ApiResponse::SpotifyPlaylistImport {
             id,
             result: Err(error),
             ..
@@ -3215,6 +3561,15 @@ async fn handle(
             id,
             offset,
             generation,
+        },
+        ApiRequest::ImportSpotifyPlaylist { id, request } => ApiResponse::SpotifyPlaylistImport {
+            result: routed!(playlist_import_tracks(
+                &id,
+                PLAYLIST_PAGE_SIZE,
+                crate::local_playlists::MAX_TRACKS
+            )),
+            id,
+            request,
         },
         ApiRequest::PlaylistSample {
             id,
@@ -3340,18 +3695,22 @@ async fn handle(
             uris,
             revisions,
         },
-        // The interface's request never reaches here: the worker splits it
-        // into the two halves below before dispatching.
-        ApiRequest::Search { query, serial } | ApiRequest::SearchCatalogue { query, serial } => {
-            ApiResponse::SearchCatalogue {
-                result: routed!(search(
-                    &query,
-                    &["track", "artist", "album", "show", "episode"]
-                )),
-                query,
-                serial,
-            }
-        }
+        ApiRequest::Search { query, serial } => ApiResponse::SearchCatalogue {
+            result: routed!(search(
+                &query,
+                &["track", "artist", "album", "show", "episode", "playlist"]
+            )),
+            query,
+            serial,
+        },
+        ApiRequest::SearchCatalogue { query, serial } => ApiResponse::SearchCatalogue {
+            result: routed!(search(
+                &query,
+                &["track", "artist", "album", "show", "episode"]
+            )),
+            query,
+            serial,
+        },
         ApiRequest::SearchPlaylists { query, serial } => ApiResponse::SearchPlaylists {
             result: routed!(search(&query, &["playlist"])),
             query,
@@ -3587,6 +3946,7 @@ mod tests {
             http.clone(),
             tokio::runtime::Handle::current(),
             dirs.art_cache_dir(),
+            dirs.playlist_covers_dir(),
         );
         let (events, _) = std::sync::mpsc::channel();
         let (commands, _) = mpsc::unbounded_channel();

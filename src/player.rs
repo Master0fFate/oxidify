@@ -145,6 +145,8 @@ pub struct LocalTrack {
     pub art_small_url: Option<String>,
     pub duration_ms: u32,
     pub is_episode: bool,
+    /// A recording chosen for this track: play it instead of searching.
+    pub video_id: Option<String>,
 }
 
 impl LocalTrack {
@@ -153,7 +155,8 @@ impl LocalTrack {
     }
 
     pub fn has_search_metadata(&self) -> bool {
-        !self.title.is_empty() && self.artists.iter().any(|name| !name.is_empty())
+        !self.title.is_empty()
+            && (self.video_id.is_some() || self.artists.iter().any(|name| !name.is_empty()))
     }
 }
 
@@ -164,6 +167,7 @@ pub struct LocalState {
     /// playing, as on a skip; the transport spins for it.
     pub loading: bool,
     pub track: Option<LocalTrack>,
+    pub resolved_video_id: Option<String>,
     pub position_ms: u32,
     /// When `position_ms` was observed; `None` while not advancing.
     pub position_at: Option<Instant>,
@@ -792,6 +796,7 @@ fn local_track(item: &AudioItem) -> LocalTrack {
         art_small_url,
         duration_ms: item.duration_ms,
         is_episode,
+        video_id: None,
     }
 }
 

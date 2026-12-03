@@ -4,41 +4,35 @@ description: Oxidify's independent Spotify grants, what is stored, and how API t
 nav_order: 1
 ---
 
-## Independent grants, once each
+## Spotify sign-in and playback
 
-Oxidify uses independent credentials for Web API coverage, optional
-personal acceleration, and local playback:
+A personal Spotify app signs you into Oxidify and handles the supported
+library, search, and playback-control requests. Choose **Connect Spotify**
+and then **?** for the setup steps. Your app gets Spotify's
+Development Mode access and quota. [Create a Spotify app]({{ "/make-it-even-faster/" | relative_url }}).
 
-1. **The shared Web API app** provides broad catalog and playlist coverage.
-2. **Your optional personal Web API app** handles supported playback, library,
-   catalog, playlist creation, and owned or collaborative playlist requests
-   without using the shared app's quota. Complete playlist-library views and
-   playlist-bearing search stay on the shared app so Spotify-owned results are
-   not filtered out. Both Web API grants must verify as the same Spotify
-   account. Requests and their cache writes belong to that sign-in session;
-   responses from a retired session cannot populate another account's views.
-3. **Streaming** is actually playing audio on this computer, through
-   [librespot](https://github.com/librespot-org/librespot). This runs the
-   same browser flow once against Spotify's streaming client identity, after
-   which librespot stores its own reusable credential. Premium is required,
-   because that is what Spotify's streaming protocol requires.
+A shared Web API grant saved by an older version can still provide broader
+catalogue and playlist coverage while Spotify accepts it. If Oxidify
+restores both a shared and a personal grant, supported work can use the
+personal app while broader playlist requests use the shared grant. Both
+grants must belong to the same Spotify account. Requests and cache writes
+belong to that sign-in session, so a retired session cannot populate another
+account's views.
 
-Local playback authorization stays separate from both Web API grants. Before
-Oxidify opens either browser flow, it starts the loopback receiver that accepts
-the redirect. The main sign-in waiting screen can also reopen or copy its URL.
-If another app holds the port (8989 for the Web API, 8898 for playback), the
-browser stays closed and the error stays on screen or in Settings until you
-close that app and try again. A saved playback approval is kept if Web API
-sign-in fails or is cancelled. A successful fresh shared Web API sign-in
-retires that playback approval, so an earlier account's approval is not
-reused; enable playback again afterwards. Restoring saved Web API grants
-at startup and authorizing a personal app do not retire playback approval.
+Playback on this computer through [librespot](https://github.com/librespot-org/librespot)
+uses a separate browser approval and requires a confirmed Premium account.
+Spotify omits the plan from profiles returned to Development Mode apps.
+If Oxidify cannot confirm Premium, it uses alternate local audio.
+[Spotify's Development Mode changes](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
 
-By default the Web API uses the shared public application also used by
-spotify-player, ncspot, and Omarchy Spotify, whose allowance Spotify
-divides among everyone running any of them. An application of your own adds a
-separate Development Mode quota; [Make It Even Faster](/make-it-even-faster/)
-shows how to add one.
+Before Oxidify opens a browser, it starts the local receiver for the
+return address. The sign-in screen can reopen or copy the browser link.
+If another app holds port 8989 for sign-in or 8898 for playback approval,
+Oxidify shows the error before opening the browser.
+
+A failed or cancelled sign-in keeps any saved playback approval. A fresh
+successful account sign-in retires that approval so another account cannot
+reuse it. Restoring a saved sign-in keeps the approval.
 
 Playback state is checked every 15 seconds, every 20 while this computer's
 player is active, every 30 while the window is minimised or in the tray and
@@ -47,6 +41,39 @@ device, once more just after a song on another device should end, and as soon
 as this computer's player stops. The requests are the same ones as before,
 only less frequent; none of this applies to alternate local audio, which makes
 no playback request to Spotify.
+
+## Local playlist matching
+
+**Import from Spotify** uses your signed-in Spotify Web API session to
+list playlists and read the songs in the playlist you select. The local
+copy stores the name, tracks, and source playlist and account IDs in
+`settings.json`, along with the cover URL when Spotify provides one.
+Spotify cover URLs can expire; a custom cover does not depend on them.
+**Refresh from Spotify** uses those IDs to update the copy when connected
+through the same account’s Spotify developer app. It uses the cover in the
+current library listing, if available. Spotify grants stay in
+the credentials directory. The signed-out copy and data export import
+read the clipboard locally. They make no Spotify Web API request and
+store no Spotify account ID.
+
+**Find matches** searches YouTube with song titles, artists, and durations
+when known; after a Spotify import it starts on its own. Searches run three
+at a time through the same resolver alternate playback uses, with yt-dlp as
+a fallback and the match memory in between, and a search YouTube refuses is
+retried on up to two further passes with pauses; songs still refused are
+reported as not searched rather than not found. Results are
+ranked by title, artist and length, and a recording is selected only when
+the title matches, an artist is credited, the length is close, and it is
+not a cover, live take, remix or karaoke version the Spotify title did not
+ask for. Everything else is left for review or reported as not found. For pasted Spotify track links where the title is unknown,
+Oxidify gets it from Spotify's public oEmbed endpoint. Searches use
+public metadata without account credentials. Selected matches are saved
+with the playlist, and opening them hands a YouTube Music link to the
+default browser. **Play** starts the playlist in Oxidify itself: in
+alternate local audio, saved matches stream on this computer through the
+configured provider (bundled or your own yt-dlp) and the rest resolve
+through the same search; in Spotify Connect, songs with a Spotify link
+play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url }}#local-playlists).
 
 ## What the client stores
 
@@ -57,8 +84,10 @@ no playback request to Spotify.
   the current sign-in can replace the saved playback credential; sign-out
   also prevents an old Web API refresh from restoring a deleted grant.
 - Downloaded audio, in the cache directory, within the budget you set.
-- Artwork, in the cache directory, trimmed to 256 MiB at each start by
-  removing the oldest covers first.
+- Downloaded artwork, including Spotify playlist covers, in the artwork cache,
+  trimmed to 256 MiB at startup. Use the native file chooser to set a custom
+  playlist cover. Oxidify saves a square JPEG copy in `playlist-covers` under
+  the config directory, outside the artwork cache.
 - Lyrics, in the cache directory, for a month.
 - The first page of full Top songs (up to 50 tracks), in `top-tracks.json` in
   the cache directory. This single file stores one account's metadata, at
@@ -88,10 +117,24 @@ no playback request to Spotify.
   page in your default browser. With Settings →
   Show on Discord turned on (it is off by default), the app hands the Discord
   app running on this computer, over its local IPC pipe, the title, artists,
-  album, cover link, Spotify link, and timing of the song playing here, and
-  Discord shows it on your profile. Oxidify itself makes no request to
-  Discord's servers, and nothing is sent while the setting is off, nothing
-  plays here, or Discord is not running. Alternate local audio,
+  album, artwork link, recording link, and timing of the song playing here.
+  For alternate audio, Oxidify can share the matched YouTube Music link and
+  the public YouTube thumbnail URL when no Spotify cover is available.
+  Discord cannot use locally cropped images. It gets the original public
+  thumbnail, or the registered Oxidify logo when there is no image or Discord
+  rejects it. Oxidify makes no request to Discord's servers.
+  No playing-track data is sent while the setting is off, nothing plays here,
+  or Discord is not running. For covers shown in Oxidify, the app requests
+  public thumbnails from `i.ytimg.com` when no cover is available, without
+  Spotify or YouTube credentials. It trims black borders and caches a
+  square JPEG up to 256 × 256 pixels. The local playlist can remember a
+  played video ID for its image without selecting that video as a match.
+  When a song or playlist is removed, Oxidify discards its thumbnails
+  when no remaining playlist or current playback needs them.
+  **Refresh artwork** retries failed thumbnails for the playlist and runs
+  the normal match search for unmatched songs; it does not fetch the playlist
+  from Spotify again.
+  Alternate local audio,
   selected for Free or unconfirmed accounts and available in Settings, uses a
   native YouTube resolver and can also contact the Piped endpoint you chose.
   These searches run concurrently with short timeouts. A strong result cancels
@@ -182,6 +225,16 @@ that accepts anonymous CONNECT, and access-point discovery through
 HTTP CONNECT, so with `socks5` it connects directly and only the Web API,
 artwork, lyrics and alternate playback use the proxy. A changed proxy takes effect on the next
 start; the engine keeps its current routing until then.
+
+## Local mode
+
+With saved playlists and no Web API session, Oxidify opens in local mode: the window shows the local
+playlists and the player bar, and **Connect Spotify** returns to the
+sign-in card. Playback there uses the alternate engine, which starts without
+a Spotify session; only songs that carry a title and an artist or a matched
+recording can play, and the Spotify catalog lookups it would otherwise make
+for other songs, and for autoplay, are skipped. Connect to a Spotify app
+later and the normal library takes over.
 
 ## The engine
 

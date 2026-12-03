@@ -8,9 +8,9 @@
 //! textures without bound.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
@@ -21,6 +21,40 @@ const STALE_AFTER: Duration = Duration::from_secs(150);
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(2 * 60);
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 const DISK_BUDGET: u64 = 256 * 1024 * 1024;
+const PLAYLIST_COVER_PREFIX: &str = "playlist-cover://";
+const MAX_COVER_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_COVER_SIDE: u32 = 512;
+const YOUTUBE_THUMBNAIL_BASE: &str = "https://i.ytimg.com/vi/";
+const YOUTUBE_THUMBNAIL_SUFFIX: &str = "/hqdefault.jpg";
+const YOUTUBE_CROP_CACHE: &[u8] = b"youtube-square-v2\0";
+const YOUTUBE_CROP_CACHE_V1: &[u8] = b"youtube-square-v1\0";
+const MAX_YOUTUBE_THUMBNAIL_SIDE: u32 = 256;
+
+pub(crate) fn youtube_thumbnail_url(id: &str) -> Option<String> {
+    crate::util::valid_youtube_id(id)
+        .then(|| format!("{YOUTUBE_THUMBNAIL_BASE}{id}{YOUTUBE_THUMBNAIL_SUFFIX}"))
+}
+
+pub(crate) fn is_youtube_thumbnail(url: &str) -> bool {
+    url.strip_prefix(YOUTUBE_THUMBNAIL_BASE)
+        .and_then(|path| path.strip_suffix(YOUTUBE_THUMBNAIL_SUFFIX))
+        .is_some_and(crate::util::valid_youtube_id)
+}
+
+pub(crate) fn playlist_cover_url(id: u64) -> String {
+    format!("{PLAYLIST_COVER_PREFIX}{id}.jpg")
+}
+
+fn playlist_cover_id(uri: &str) -> Option<u64> {
+    let id = uri
+        .strip_prefix(PLAYLIST_COVER_PREFIX)?
+        .strip_suffix(".jpg")?;
+    let has_leading_zero = id.len() > 1 && id.starts_with('0');
+    if id.len() > 20 || has_leading_zero || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
 
 type ArtResult = Result<Arc<[u8]>, String>;
 type PendingArt = watch::Receiver<Option<ArtResult>>;
@@ -40,11 +74,18 @@ enum Entry {
     },
 }
 
+#[derive(Default)]
+struct ArtState {
+    entries: HashMap<String, Entry>,
+    thumbnail_disk_ops: HashMap<String, watch::Receiver<()>>,
+}
+
 struct Inner {
-    entries: Mutex<HashMap<String, Entry>>,
+    state: Mutex<ArtState>,
     http: reqwest::Client,
     runtime: tokio::runtime::Handle,
     cache_dir: PathBuf,
+    covers_dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -53,23 +94,89 @@ pub struct ArtLoader {
 }
 
 impl ArtLoader {
-    pub fn new(http: reqwest::Client, runtime: tokio::runtime::Handle, cache_dir: PathBuf) -> Self {
+    pub fn new(
+        http: reqwest::Client,
+        runtime: tokio::runtime::Handle,
+        cache_dir: PathBuf,
+        covers_dir: PathBuf,
+    ) -> Self {
         let _ = std::fs::create_dir_all(&cache_dir);
         Self {
             inner: Arc::new(Inner {
-                entries: Mutex::new(HashMap::new()),
+                state: Mutex::default(),
                 http,
                 runtime,
                 cache_dir,
+                covers_dir,
             }),
+        }
+    }
+
+    pub(crate) fn save_playlist_cover(&self, source: &Path) -> Result<u64, String> {
+        let pixels = playlist_cover_pixels(source)?;
+        let dir = &self.inner.covers_dir;
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        let mut staging =
+            tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(staging.as_file_mut(), 90)
+            .encode_image(&pixels)
+            .map_err(|error| error.to_string())?;
+        staging
+            .as_file()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        loop {
+            let id = rand::random::<u64>();
+            match staging.persist_noclobber(self.inner.playlist_cover_path(id)) {
+                Ok(_) => return Ok(id),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    staging = error.file;
+                }
+                Err(error) => return Err(error.error.to_string()),
+            }
+        }
+    }
+
+    pub(crate) fn delete_playlist_cover(&self, id: u64) {
+        let _ = std::fs::remove_file(self.inner.playlist_cover_path(id));
+        self.forget(&playlist_cover_url(id));
+    }
+
+    pub(crate) fn discard_youtube_thumbnails(&self, ctx: &egui::Context, ids: Vec<String>) {
+        let mut urls: Vec<_> = ids
+            .iter()
+            .filter_map(|id| youtube_thumbnail_url(id))
+            .collect();
+        urls.sort_unstable();
+        urls.dedup();
+        if urls.is_empty() {
+            return;
+        }
+        let urls: Arc<[String]> = urls.into();
+        {
+            let mut state = self.inner.state();
+            for url in urls.iter() {
+                state.entries.remove(url);
+            }
+            self.inner
+                .queue_thumbnail_disk_op(&mut state, Arc::clone(&urls), |loader, urls| {
+                    for url in urls {
+                        for version in [YOUTUBE_CROP_CACHE, YOUTUBE_CROP_CACHE_V1] {
+                            let _ = std::fs::remove_file(loader.cache_path(url, Some(version)));
+                        }
+                    }
+                });
+        }
+        for url in urls.iter() {
+            ctx.forget_image(url);
         }
     }
 
     /// Bytes for `url`, from memory, disk, or the network.
     pub async fn fetch(&self, url: &str) -> Result<Arc<[u8]>, String> {
         let mut pending = {
-            let mut entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
-            match entries.get_mut(url) {
+            let mut state = self.inner.state();
+            match state.entries.get_mut(url) {
                 Some(Entry::Ready { bytes, last_used }) => {
                     *last_used = Instant::now();
                     return Ok(Arc::clone(bytes));
@@ -78,7 +185,10 @@ impl ArtLoader {
                 Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
                     return Err(error.clone());
                 }
-                _ => self.inner.start(&mut entries, url, None),
+                _ => self
+                    .inner
+                    .start(&mut state, url, None)
+                    .ok_or_else(|| "unsupported artwork URL".to_string())?,
             }
         };
         let result = pending
@@ -88,11 +198,29 @@ impl ArtLoader {
         result.as_ref().expect("completed artwork request").clone()
     }
 
+    pub(crate) fn retry_failed(
+        &self,
+        ctx: &egui::Context,
+        urls: impl IntoIterator<Item = String>,
+    ) -> bool {
+        let failed: Vec<_> = {
+            let state = self.inner.state();
+            urls.into_iter()
+                .filter(|url| matches!(state.entries.get(url), Some(Entry::Failed { .. })))
+                .collect()
+        };
+        for url in &failed {
+            ctx.forget_image(url);
+        }
+        !failed.is_empty()
+    }
+
     /// Drops artwork no view has drawn recently, freeing bytes and textures.
     pub fn evict_stale(&self, ctx: &egui::Context) {
         let stale: Vec<String> = {
-            let entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
-            entries
+            self.inner
+                .state()
+                .entries
                 .iter()
                 .filter_map(|(url, entry)| match entry {
                     Entry::Ready { last_used, .. } if last_used.elapsed() > STALE_AFTER => {
@@ -153,10 +281,22 @@ impl ArtLoader {
 }
 
 impl Inner {
-    fn cache_path(&self, url: &str) -> PathBuf {
-        let digest = Sha1::digest(url.as_bytes());
+    fn state(&self) -> MutexGuard<'_, ArtState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn playlist_cover_path(&self, id: u64) -> PathBuf {
+        self.covers_dir.join(format!("{id}.jpg"))
+    }
+
+    fn cache_path(&self, url: &str, version: Option<&[u8]>) -> PathBuf {
+        let mut digest = Sha1::new();
+        if let Some(version) = version {
+            digest.update(version);
+        }
+        digest.update(url.as_bytes());
         let mut name = String::with_capacity(40);
-        for byte in digest {
+        for byte in digest.finalize() {
             use std::fmt::Write;
             let _ = write!(name, "{byte:02x}");
         }
@@ -184,18 +324,75 @@ impl Inner {
             }
             bytes.extend_from_slice(&chunk);
         }
+        if is_youtube_thumbnail(url) {
+            return tokio::task::spawn_blocking(move || {
+                square_thumbnail(&bytes)
+                    .map(Arc::from)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         Ok(Arc::from(bytes))
+    }
+
+    fn queue_thumbnail_disk_op(
+        self: &Arc<Self>,
+        state: &mut ArtState,
+        urls: Arc<[String]>,
+        work: impl FnOnce(&Self, &[String]) + Send + 'static,
+    ) {
+        let (done, pending) = watch::channel(());
+        let predecessors: Vec<_> = urls
+            .iter()
+            .filter_map(|url| {
+                state
+                    .thumbnail_disk_ops
+                    .insert(url.clone(), pending.clone())
+            })
+            .collect();
+        let loader = Arc::clone(self);
+        let apply = move || {
+            work(&loader, &urls);
+            let mut state = loader.state();
+            for url in urls.iter() {
+                if state
+                    .thumbnail_disk_ops
+                    .get(url)
+                    .is_some_and(|latest| latest.same_channel(&pending))
+                {
+                    state.thumbnail_disk_ops.remove(url);
+                }
+            }
+            drop(state);
+            drop(done);
+        };
+        if predecessors.is_empty() {
+            self.runtime.spawn_blocking(apply);
+        } else {
+            self.runtime.spawn(async move {
+                for mut predecessor in predecessors {
+                    let _ = predecessor.changed().await;
+                }
+                tokio::task::spawn_blocking(apply);
+            });
+        }
     }
 
     fn start(
         self: &Arc<Self>,
-        entries: &mut HashMap<String, Entry>,
+        state: &mut ArtState,
         url: &str,
         repaint: Option<egui::Context>,
-    ) -> PendingArt {
+    ) -> Option<PendingArt> {
+        let cover_id = playlist_cover_id(url);
+        if !(cover_id.is_some() || url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
         let (finished, pending) = watch::channel(None);
         let url = url.to_owned();
-        entries.insert(
+        let prior_disk_op = state.thumbnail_disk_ops.get(&url).cloned();
+        state.entries.insert(
             url.clone(),
             Entry::Pending {
                 result: pending.clone(),
@@ -205,43 +402,56 @@ impl Inner {
         let request = pending.clone();
         let loader = Arc::clone(self);
         self.runtime.spawn(async move {
-            let path = loader.cache_path(&url);
-            let cached = tokio::task::spawn_blocking({
-                let path = path.clone();
-                move || read_cached_art(&path)
-            })
-            .await
-            .ok()
-            .flatten();
-            let downloaded = cached.is_none();
-            let result = match cached {
-                Some(bytes) => Ok(bytes),
-                None => loader.download(&url).await,
+            let (result, cache_write) = if let Some(id) = cover_id {
+                let path = loader.playlist_cover_path(id);
+                let result = tokio::task::spawn_blocking(move || {
+                    if !path.symlink_metadata().ok()?.is_file() {
+                        return None;
+                    }
+                    read_cached_art(&path)
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| bytes.ok_or_else(|| "could not read playlist cover".to_string()));
+                (result, None)
+            } else {
+                if let Some(mut prior_disk_op) = prior_disk_op {
+                    let _ = prior_disk_op.changed().await;
+                }
+                let version = is_youtube_thumbnail(&url).then_some(YOUTUBE_CROP_CACHE);
+                let path = loader.cache_path(&url, version);
+                let cached = tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    move || read_cached_art(&path)
+                })
+                .await
+                .ok()
+                .flatten();
+                match cached {
+                    Some(bytes) => (Ok(bytes), None),
+                    None => (loader.download(&url).await, Some(path)),
+                }
             };
-            if let Some(repaint) = loader.finish(&url, &request, &result) {
-                if downloaded && let Ok(bytes) = &result {
-                    let bytes = Arc::clone(bytes);
-                    loader
-                        .runtime
-                        .spawn_blocking(move || cache_art(&path, &bytes));
-                }
-                if let Some(ctx) = repaint {
-                    ctx.request_repaint();
-                }
+            let repaint = loader.finish(&url, &request, &result, cache_write);
+            if let Some(Some(ctx)) = &repaint {
+                ctx.request_repaint();
             }
-            finished.send_replace(Some(result));
+            if repaint.is_some() || !is_youtube_thumbnail(&url) {
+                finished.send_replace(Some(result));
+            }
         });
-        pending
+        Some(pending)
     }
 
     fn finish(
-        &self,
+        self: &Arc<Self>,
         url: &str,
         request: &PendingArt,
         result: &ArtResult,
+        cache_write: Option<PathBuf>,
     ) -> Option<Option<egui::Context>> {
-        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = entries.get_mut(url)?;
+        let mut state = self.state();
+        let entry = state.entries.get_mut(url)?;
         let Entry::Pending {
             result: current,
             repaint,
@@ -263,8 +473,126 @@ impl Inner {
                 at: Instant::now(),
             },
         };
+        if let (Some(path), Ok(bytes)) = (cache_write, result) {
+            let bytes = Arc::clone(bytes);
+            if is_youtube_thumbnail(url) {
+                self.queue_thumbnail_disk_op(
+                    &mut state,
+                    Arc::from([url.to_owned()]),
+                    move |_, _| {
+                        cache_art(&path, &bytes);
+                    },
+                );
+            } else {
+                drop(state);
+                self.runtime
+                    .spawn_blocking(move || cache_art(&path, &bytes));
+            }
+        }
         Some(repaint)
     }
+}
+
+fn playlist_cover_pixels(source: &Path) -> Result<image::RgbImage, String> {
+    let metadata = source.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("playlist cover source must be a regular file".to_string());
+    }
+    let too_large = || "playlist cover image exceeds 16 MiB".to_string();
+    if metadata.len() > MAX_COVER_SOURCE_BYTES {
+        return Err(too_large());
+    }
+    let file = std::fs::File::open(source).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_COVER_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_COVER_SOURCE_BYTES {
+        return Err(too_large());
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|error| error.to_string())?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let side = width.min(height);
+    if side == 0 {
+        return Err("playlist cover image is empty".to_string());
+    }
+    let x = (width - side) / 2;
+    let y = (height - side) / 2;
+    let square = image::imageops::crop_imm(&decoded, x, y, side, side);
+    let square = if side > MAX_COVER_SIDE {
+        image::imageops::resize(
+            &*square,
+            MAX_COVER_SIDE,
+            MAX_COVER_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        square.to_image()
+    };
+    Ok(image::DynamicImage::ImageRgba8(square).into_rgb8())
+}
+
+fn square_thumbnail(bytes: &[u8]) -> image::ImageResult<Vec<u8>> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let pixels = reader.decode()?.into_rgb8();
+    let (width, height) = pixels.dimensions();
+    let (left, right) = content_range(width, height, |x, y| pixels.get_pixel(x, y).0);
+    let (top, bottom) = content_range(height, right - left, |y, x| pixels.get_pixel(left + x, y).0);
+    let side = (right - left).min(bottom - top);
+    let x = left + (right - left - side) / 2;
+    let y = top + (bottom - top - side) / 2;
+    let square = image::imageops::crop_imm(&pixels, x, y, side, side);
+    let mut encoded = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 75);
+    if side > MAX_YOUTUBE_THUMBNAIL_SIDE {
+        let downsampled = image::imageops::resize(
+            &*square,
+            MAX_YOUTUBE_THUMBNAIL_SIDE,
+            MAX_YOUTUBE_THUMBNAIL_SIDE,
+            image::imageops::FilterType::Triangle,
+        );
+        encoder.encode_image(&downsampled)?;
+    } else {
+        encoder.encode_image(&*square)?;
+    }
+    Ok(encoded)
+}
+
+fn content_range(length: u32, cross: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> (u32, u32) {
+    let is_dark = |at| {
+        let mut bright = 0;
+        for offset in 0..cross {
+            let [r, g, b] = pixel(at, offset).map(u32::from);
+            if r.max(g).max(b) > 64 || 2 * r + 5 * g + b > 24 * 8 {
+                bright += 1;
+                if bright * 100 > cross {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let limit = length / 3;
+    let detect = |reverse| {
+        let run = (0..limit)
+            .take_while(|&offset| is_dark(if reverse { length - offset - 1 } else { offset }))
+            .count() as u32;
+        if run >= 2 && run < limit { run } else { 0 }
+    };
+    (detect(false), length - detect(true))
 }
 
 fn read_cached_art(path: &Path) -> Option<Arc<[u8]>> {
@@ -296,11 +624,8 @@ impl BytesLoader for ArtLoader {
     }
 
     fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
-        if !(uri.starts_with("https://") || uri.starts_with("http://")) {
-            return Err(LoadError::NotSupported);
-        }
-        let mut entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
-        match entries.get_mut(uri) {
+        let mut state = self.inner.state();
+        match state.entries.get_mut(uri) {
             Some(Entry::Ready { bytes, last_used }) => {
                 *last_used = Instant::now();
                 Ok(BytesPoll::Ready {
@@ -319,33 +644,26 @@ impl BytesLoader for ArtLoader {
                 Err(LoadError::Loading(error.clone()))
             }
             _ => {
-                self.inner.start(&mut entries, uri, Some(ctx.clone()));
+                self.inner
+                    .start(&mut state, uri, Some(ctx.clone()))
+                    .ok_or(LoadError::NotSupported)?;
                 Ok(BytesPoll::Pending { size: None })
             }
         }
     }
 
     fn forget(&self, uri: &str) {
-        self.inner
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(uri);
+        self.inner.state().entries.remove(uri);
     }
 
     fn forget_all(&self) {
-        self.inner
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.inner.state().entries.clear();
     }
 
     fn byte_size(&self) -> usize {
         self.inner
+            .state()
             .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .values()
             .map(|entry| match entry {
                 Entry::Ready { bytes, .. } => bytes.len(),

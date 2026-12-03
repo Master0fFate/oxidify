@@ -27,6 +27,22 @@ struct Cli {
     #[arg(long)]
     demo: bool,
 
+    #[cfg(feature = "demo")]
+    #[arg(
+        long,
+        help = "Start with a sample imported playlist and simulated local playback"
+    )]
+    demo_local: bool,
+
+    #[cfg(feature = "demo")]
+    #[arg(
+        long,
+        requires = "demo_local",
+        value_name = "DIR",
+        help = "Keep demo-local playlist changes in this directory"
+    )]
+    demo_local_profile: Option<std::path::PathBuf>,
+
     /// Page to open in demo mode, e.g. `home`, `playlist:pl1`, `artist:art0`.
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -304,12 +320,46 @@ fn main() -> eframe::Result<()> {
     } else {
         "warn,oxidify=info"
     };
-    let dirs = paths::AppDirs::discover();
+    #[cfg(feature = "demo")]
+    let demo = cli.demo || cli.demo_local || cli.demo_shot.is_some();
+    #[cfg(feature = "demo")]
+    let sign_in_demo = demo && cli.demo_page.as_deref() == Some("sign-in");
+    #[cfg(feature = "demo")]
+    let playlist_picker_demo = demo
+        && cli.demo_show.as_deref().is_some_and(|items| {
+            items
+                .split(',')
+                .any(|item| item.trim() == "spotify-playlist-picker")
+        });
+    #[cfg(feature = "demo")]
+    let demo_playlist_path = cli
+        .demo_local_profile
+        .as_ref()
+        .map(|dir| dir.join("demo-local-playlists.json"));
+    #[cfg(feature = "demo")]
+    let demo_profile = (cli.demo_local || sign_in_demo || playlist_picker_demo)
+        .then(tempfile::tempdir)
+        .transpose()
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     // A user coming from Fastpotify keeps their settings, sign-ins, skins,
     // and playback credentials: import them once, before anything writes.
-    if let Some(legacy) = paths::AppDirs::legacy_fastpotify() {
-        dirs.import_legacy(&legacy);
-    }
+    let standard_dirs = || {
+        let dirs = paths::AppDirs::discover();
+        if let Some(legacy) = paths::AppDirs::legacy_fastpotify() {
+            dirs.import_legacy(&legacy);
+        }
+        dirs
+    };
+    #[cfg(feature = "demo")]
+    let dirs = demo_profile
+        .as_ref()
+        .map_or_else(standard_dirs, |profile| paths::AppDirs {
+            config: profile.path().join("config"),
+            state: profile.path().join("state"),
+            cache: profile.path().join("cache"),
+        });
+    #[cfg(not(feature = "demo"))]
+    let dirs = standard_dirs();
     let dirs_ready = dirs.ensure();
     let mut logger =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter));
@@ -338,8 +388,6 @@ fn main() -> eframe::Result<()> {
     // A second launch surfaces the instance already running instead of
     // starting a rival one. Held for the lifetime of the process.
     #[cfg(feature = "demo")]
-    let demo = cli.demo || cli.demo_shot.is_some();
-    #[cfg(feature = "demo")]
     let guarded = !demo;
     #[cfg(not(feature = "demo"))]
     let guarded = true;
@@ -361,7 +409,7 @@ fn main() -> eframe::Result<()> {
     #[allow(unused_mut)]
     let mut options = app::AppOptions::default();
     #[cfg(feature = "demo")]
-    if cli.demo_shot.is_some() {
+    if cli.demo_local || cli.demo_shot.is_some() || sign_in_demo || playlist_picker_demo {
         options = app::AppOptions {
             media_controls: false,
             tray: false,
@@ -374,7 +422,11 @@ fn main() -> eframe::Result<()> {
     }
     #[cfg(feature = "demo")]
     if demo {
-        oxidify::demo::populate(&mut app);
+        if cli.demo_local {
+            oxidify::demo::populate_local(&mut app, demo_playlist_path.as_deref());
+        } else {
+            oxidify::demo::populate(&mut app);
+        }
         oxidify::demo::apply_flags(&mut app, cli.demo_page.as_deref(), cli.demo_show.as_deref());
     }
     #[cfg(feature = "demo")]
@@ -382,6 +434,28 @@ fn main() -> eframe::Result<()> {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
     });
+    #[cfg(feature = "demo")]
+    let show_sign_in_help = sign_in_demo
+        && cli
+            .demo_show
+            .as_deref()
+            .is_some_and(|items| items.split(',').any(|item| item.trim() == "sign-in-help"));
+    #[cfg(feature = "demo")]
+    let local_playlist_demo = if sign_in_demo {
+        use oxidify::ui::local_playlists;
+        cli.demo_show.as_deref().and_then(|items| {
+            items.split(',').find_map(|item| match item.trim() {
+                "import-playlists" => Some(local_playlists::open_paste as fn(&egui::Context)),
+                "local-playlists" => Some(local_playlists::open as fn(&egui::Context)),
+                "local-playlists-review" => Some(|ctx| local_playlists::open_review(ctx, 1, 1)),
+                "local-playlists-edit" => Some(local_playlists::open_edit as fn(&egui::Context)),
+                "local-playlists-matching" => Some(local_playlists::open as fn(&egui::Context)),
+                _ => None,
+            })
+        })
+    } else {
+        None
+    };
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(app)));
 
     loop {
@@ -394,7 +468,15 @@ fn main() -> eframe::Result<()> {
             MiniWindow::wanted(guard.as_ref().expect("application state present"))
         };
         #[cfg(feature = "demo")]
-        let options = native_options(shot.is_some() && mini.is_none(), mini);
+        let options = {
+            let mut options = native_options(shot.is_some() && mini.is_none(), mini);
+            if cli.demo_local {
+                options.persistence_path = demo_profile
+                    .as_ref()
+                    .map(|profile| profile.path().join("eframe.ron"));
+            }
+            options
+        };
         #[cfg(not(feature = "demo"))]
         let options = native_options(false, mini);
         eframe::run_native(
@@ -417,6 +499,14 @@ fn main() -> eframe::Result<()> {
                     oxidify::mac_menu::set_waker(move || ctx.request_repaint());
                 }
                 app.attach(&cc.egui_ctx);
+                #[cfg(feature = "demo")]
+                if show_sign_in_help {
+                    oxidify::ui::login::show_setup_help(&cc.egui_ctx);
+                }
+                #[cfg(feature = "demo")]
+                if let Some(open_demo) = local_playlist_demo {
+                    open_demo(&cc.egui_ctx);
+                }
                 Ok(Box::new(Shell {
                     app: Some(app),
                     slot: std::sync::Arc::clone(&creator_slot),
@@ -478,7 +568,15 @@ fn main() -> eframe::Result<()> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take()
-        .and_then(|mut app| app.shutdown());
+        .and_then(|mut app| {
+            #[cfg(feature = "demo")]
+            if let Some(path) = demo_playlist_path.as_deref()
+                && let Err(error) = oxidify::demo::persist_local_playlists(&app, path)
+            {
+                log::warn!("unable to save demo playlists: {error}");
+            }
+            app.shutdown()
+        });
     if let Some(prepared) = prepared
         && let Err(error) = prepared.install_on_exit()
     {

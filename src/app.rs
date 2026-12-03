@@ -16,6 +16,7 @@ use crate::backend::{
     PLAYLIST_PAGE_SIZE, RemoteAction, UpdateDownload, Waker,
 };
 use crate::discord::{DiscordPresence, Presence};
+use crate::local_playlists::{LIKED_SONGS_ID, LocalPlaylist, MAX_PLAYLISTS, SpotifyPlaylistSource};
 use crate::media::{MediaCommand, MediaState, MediaTrack};
 use crate::media_controls::MediaService;
 use crate::model::*;
@@ -174,6 +175,19 @@ struct PlaylistDetailChanges {
     description: Option<String>,
     public: Option<bool>,
     kept_description: bool,
+}
+
+struct PlaylistCoverPicker {
+    playlist: u64,
+    receiver: oneshot::Receiver<Result<Option<u64>, String>>,
+}
+
+struct SpotifyPlaylistImport {
+    request: u64,
+    name: String,
+    cover: Option<String>,
+    source: SpotifyPlaylistSource,
+    replace: Option<u64>,
 }
 
 pub struct App {
@@ -342,9 +356,17 @@ pub struct App {
     last_window_pos: Option<[f32; 2]>,
     last_eviction: Instant,
     pub sign_in_url: Option<String>,
-    /// The verified personal Web API application, when acceleration is ready.
-    pub web_app: Option<String>,
-    pub personal_web_authorizing: bool,
+    pub(crate) spotify_playlist_import_pending: bool,
+    spotify_playlist_import: Option<SpotifyPlaylistImport>,
+    playlist_cover_picker: Option<PlaylistCoverPicker>,
+    pending_thumbnail_discards: HashSet<String>,
+    pub(crate) local_playlist_selected: Option<u64>,
+    pub(crate) local_playlist_revision: u64,
+    pub(crate) local_playlist_error: Option<String>,
+    pub(crate) local_playlist_matching: HashSet<u64>,
+    pub(crate) local_playlist_progress: Option<(usize, usize)>,
+    pub(crate) local_playlist_failed: HashMap<u64, Vec<usize>>,
+    pub(crate) local_playlist_candidates: HashMap<u64, Vec<Vec<crate::alternate::Candidate>>>,
     pending_remote_position: Option<(u32, Instant)>,
     pending_remote_volume: Option<(u8, Instant)>,
     /// A local volume set here that the engine has not echoed back yet. It
@@ -405,6 +427,10 @@ pub struct App {
     pub(crate) update_checking: bool,
     /// Free-account (or Premium-required) switch to Alternate already applied.
     free_alternate_applied: bool,
+    pub(crate) show_sign_in: bool,
+    local_engine_started: bool,
+    pending_local_playlist: Option<(u64, Option<usize>, u32)>,
+    pub(crate) demo_local_mode: bool,
     /// Local engine started once after `/me` selected the effective mode.
     profile_playback_applied: bool,
     /// One quiet toast while `/me` has not arrived yet.
@@ -481,7 +507,13 @@ impl App {
             .last_page
             .as_deref()
             .and_then(Page::decode)
-            .filter(|page| !matches!(page, Page::Settings | Page::Queue))
+            .filter(|page| match page {
+                Page::Settings | Page::Queue => false,
+                Page::ImportedPlaylist(id) => {
+                    settings.local_playlists.iter().any(|list| list.id == *id)
+                }
+                _ => true,
+            })
             .unwrap_or(Page::Home);
 
         let mut app = Self {
@@ -595,8 +627,17 @@ impl App {
             last_window_pos: None,
             last_eviction: Instant::now(),
             sign_in_url: None,
-            web_app: None,
-            personal_web_authorizing: false,
+            spotify_playlist_import_pending: false,
+            spotify_playlist_import: None,
+            playlist_cover_picker: None,
+            pending_thumbnail_discards: HashSet::new(),
+            local_playlist_selected: None,
+            local_playlist_revision: 0,
+            local_playlist_error: None,
+            local_playlist_matching: HashSet::new(),
+            local_playlist_progress: None,
+            local_playlist_failed: HashMap::new(),
+            local_playlist_candidates: HashMap::new(),
             pending_remote_position: None,
             pending_remote_volume: None,
             pending_local_volume: None,
@@ -635,6 +676,10 @@ impl App {
             last_update_check: None,
             update_checking: false,
             free_alternate_applied: false,
+            show_sign_in: false,
+            local_engine_started: false,
+            pending_local_playlist: None,
+            demo_local_mode: false,
             profile_playback_applied: false,
             loading_account_toasted: false,
             winamp: crate::winamp::WinampState::new(session.winamp_pos, tap, eq),
@@ -725,6 +770,41 @@ impl App {
 
     pub fn page(&self) -> &Page {
         &self.history[self.history_index]
+    }
+
+    pub fn local_mode(&self) -> bool {
+        self.demo_local_mode || !self.is_connected() || self.user.is_none()
+    }
+
+    pub fn sign_in_visible(&self) -> bool {
+        self.local_mode() && (self.show_sign_in || self.spotify_playlist_import_pending)
+    }
+
+    fn settle_local_mode(&mut self) {
+        if self.local_engine_started
+            || self.offline
+            || self.settings.local_playlists.is_empty()
+            || !matches!(self.auth, AuthStatus::SignedOut | AuthStatus::Failed(_))
+        {
+            return;
+        }
+        self.start_signed_out_audio();
+    }
+
+    fn start_signed_out_audio(&mut self) {
+        self.local_engine_started = true;
+        self.local_playback = LocalPlayback::Connecting;
+        self.clear_remote_control_state();
+        self.backend.send(Command::RestartEngine {
+            config: engine_config(
+                &self.dirs,
+                &self.settings,
+                std::sync::Arc::clone(&self.winamp.tap),
+                std::sync::Arc::clone(&self.winamp.eq),
+            ),
+            mode: PlaybackBackend::Alternate,
+            alternate: AlternateConfig::from_settings(&self.settings),
+        });
     }
 
     pub fn is_connected(&self) -> bool {
@@ -822,12 +902,13 @@ impl App {
     }
 
     pub fn alternate_local(&self) -> bool {
-        uses_local_transport(
-            self.settings.playback_backend,
-            self.user.as_ref().and_then(|user| user.product.as_deref()),
-            &self.local_playback,
-            self.user.is_some(),
-        )
+        (self.local_mode() && self.local_engine_started)
+            || uses_local_transport(
+                self.settings.playback_backend,
+                self.user.as_ref().and_then(|user| user.product.as_deref()),
+                &self.local_playback,
+                self.user.is_some(),
+            )
     }
 
     fn allows_spotify_player_api(&self) -> bool {
@@ -882,7 +963,9 @@ impl App {
             // ever name the context: the assumption stands while nothing
             // names another one and something is believed to be playing.
             let contradicted = remote.is_some_and(|uri| uri != assumed.uri);
-            if held || (!contradicted && self.believed_playing()) {
+            let local_playlist =
+                assumed.uri.starts_with("local:playlist:") && self.local.is_active();
+            if held || local_playlist || (!contradicted && self.believed_playing()) {
                 return Some(assumed.uri.as_str());
             }
         }
@@ -1051,6 +1134,23 @@ impl App {
                 Some((playing, at)) if at.elapsed() < PLAYBACK_HOLD => playing,
                 _ => self.local.playback == Playback::Playing,
             };
+            let art_url = track
+                .art_url
+                .as_deref()
+                .filter(|url| !url.is_empty())
+                .or_else(|| {
+                    cached
+                        .and_then(|track| track.image(640))
+                        .filter(|url| !url.is_empty())
+                })
+                .or_else(|| track.art_small_url.as_deref().filter(|url| !url.is_empty()))
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.local
+                        .resolved_video_id
+                        .as_deref()
+                        .and_then(crate::images::youtube_thumbnail_url)
+                });
             return Some(NowPlaying {
                 local: true,
                 device_name: None,
@@ -1065,11 +1165,13 @@ impl App {
                     .and_then(|cached| cached.album.as_ref())
                     .map(|album| album.id.clone()),
                 show_id: None,
-                art_url: track.art_url.clone(),
                 art_small: track
                     .art_small_url
-                    .clone()
-                    .or_else(|| track.art_url.clone()),
+                    .as_deref()
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| art_url.clone()),
+                art_url,
                 duration_ms: track.duration_ms,
                 position_ms: self.local.position_now(),
                 playing,
@@ -1487,10 +1589,24 @@ impl App {
                 Event::UserName { id, name } => {
                     self.set_user_name(id, name);
                 }
-                Event::PersonalWebAuthorizing(authorizing) => {
-                    self.personal_web_authorizing = authorizing;
+                Event::LocalPlaylistMatchesProgress {
+                    playlist,
+                    done,
+                    total,
+                } => {
+                    if self.local_playlist_matching.contains(&playlist) {
+                        self.local_playlist_progress = Some((done, total));
+                    }
                 }
-                Event::WebApp { client_id } => self.handle_web_app(client_id),
+                Event::LocalPlaylistMatches {
+                    playlist,
+                    tracks,
+                    failed,
+                } => {
+                    if self.local_playlist_matching.contains(&playlist) {
+                        self.finish_local_playlist_matching(playlist, tracks, failed);
+                    }
+                }
                 Event::UpdateChecked { manual, result } => {
                     self.finish_update_check(manual, result);
                 }
@@ -1510,13 +1626,6 @@ impl App {
         self.home.top_songs_revision = crate::model::next_view_revision();
     }
 
-    fn handle_web_app(&mut self, client_id: Option<String>) {
-        if client_id.is_some() {
-            self.personal_web_authorizing = false;
-        }
-        self.web_app = client_id;
-    }
-
     fn handle_auth(&mut self, status: AuthStatus) {
         // The status is taken on first, so that loading the current page
         // below sees the connection it needs.
@@ -1525,6 +1634,7 @@ impl App {
         match &self.auth {
             AuthStatus::Connected { .. } => {
                 self.sign_in_url = None;
+                self.show_sign_in = false;
                 self.reset_data();
                 self.ensure_loaded(self.page().clone());
                 self.load_playlists();
@@ -1532,11 +1642,11 @@ impl App {
             AuthStatus::WaitingForBrowser { url } => self.sign_in_url = Some(url.clone()),
             AuthStatus::SignedOut => {
                 self.sign_in_url = None;
-                self.web_app = None;
-                self.personal_web_authorizing = false;
                 self.user = None;
                 self.free_alternate_applied = false;
                 self.profile_playback_applied = false;
+                self.local_engine_started = false;
+                self.pending_local_playlist = None;
                 self.loading_account_toasted = false;
                 self.local = LocalState::default();
                 self.sync_keep_awake();
@@ -1624,9 +1734,17 @@ impl App {
             LocalPlayback::Connecting => {}
         }
         self.local_playback = status;
+        if matches!(self.local_playback, LocalPlayback::AlternateReady { .. }) {
+            if let Some((id, track, position)) = self.pending_local_playlist.take() {
+                self.play_local_playlist_at(id, track, position);
+            }
+        } else if matches!(self.local_playback, LocalPlayback::Failed(_)) {
+            self.pending_local_playlist = None;
+        }
     }
 
     fn reset_data(&mut self) {
+        self.spotify_playlist_import = None;
         self.library = Library {
             playlists_generation: self.library.playlists_generation,
             ..Library::default()
@@ -1668,6 +1786,10 @@ impl App {
 
     fn handle_local(&mut self, state: LocalState) {
         let track_changed = state.track != self.local.track;
+        let new_recording = state.playback == Playback::Playing
+            && (state.resolved_video_id != self.local.resolved_video_id
+                || track_changed
+                || self.local.playback == Playback::Loading);
         let reconnected = state.connected && !self.local.connected;
         if state.shuffle != self.local.shuffle
             && self
@@ -1749,6 +1871,9 @@ impl App {
             self.poll_remote_soon();
         }
         self.local = state;
+        if new_recording {
+            self.remember_playlist_track_cover();
+        }
         if let Some(volume) = held_volume {
             self.local.volume = volume;
         }
@@ -1779,6 +1904,92 @@ impl App {
                 self.user_names.remove(id);
             }
             self.request_user_names(unresolved);
+        }
+    }
+
+    fn remember_playlist_track_cover(&mut self) {
+        let Some(video) = self
+            .local
+            .resolved_video_id
+            .as_deref()
+            .filter(|id| util::valid_youtube_id(id))
+        else {
+            return;
+        };
+        let Some(track) = &self.local.track else {
+            return;
+        };
+        let Some(id) = self
+            .playing_context_uri_str()
+            .and_then(|uri| uri.strip_prefix("local:playlist:"))
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            return;
+        };
+        let Some(index) = self.local_playlist_index(id) else {
+            return;
+        };
+        let playlist = &mut self.settings.local_playlists[index];
+        let mut changed = false;
+        if let Some(spotify_id) = track.uri.strip_prefix("spotify:track:") {
+            for row in &mut playlist.tracks {
+                if row.spotify_id.as_deref() == Some(spotify_id)
+                    && row.selected.is_none()
+                    && row.played_cover.as_deref() != Some(video)
+                {
+                    self.pending_thumbnail_discards
+                        .extend(row.played_cover.replace(video.to_owned()));
+                    changed = true;
+                }
+            }
+        } else if let Some(position) = playlist.pasted_track_index(track)
+            && let Some(row) = playlist.tracks.get_mut(position)
+            && row.selected.is_none()
+            && row.played_cover.as_deref() != Some(video)
+        {
+            self.pending_thumbnail_discards
+                .extend(row.played_cover.replace(video.to_owned()));
+            changed = true;
+        }
+        if changed {
+            self.mark_settings_dirty();
+        }
+    }
+
+    fn discard_unused_thumbnails(&mut self, ctx: &egui::Context, keep_playing: bool) {
+        if self.pending_thumbnail_discards.is_empty() {
+            return;
+        }
+        let current = (keep_playing && self.local.is_active())
+            .then_some(self.local.resolved_video_id.as_deref())
+            .flatten();
+        if self.pending_thumbnail_discards.len() == 1
+            && current.is_some_and(|id| self.pending_thumbnail_discards.contains(id))
+        {
+            return;
+        }
+        for id in self
+            .settings
+            .local_playlists
+            .iter()
+            .flat_map(|list| &list.tracks)
+            .flat_map(|track| track.artwork_ids())
+        {
+            self.pending_thumbnail_discards.remove(id);
+            if self.pending_thumbnail_discards.is_empty() {
+                return;
+            }
+        }
+        let mut discarded = std::mem::take(&mut self.pending_thumbnail_discards);
+        if let Some(current) = current
+            && let Some(id) = discarded.take(current)
+        {
+            self.pending_thumbnail_discards.insert(id);
+        }
+        if !discarded.is_empty() {
+            self.backend
+                .art()
+                .discard_youtube_thumbnails(ctx, discarded.into_iter().collect());
         }
     }
 
@@ -1959,7 +2170,9 @@ impl App {
             if typed.elapsed() >= SEARCH_DEBOUNCE {
                 self.search.typed_at = None;
                 let query = self.search.query.trim().to_string();
-                self.run_typed_search(query);
+                if !self.local_mode() {
+                    self.run_typed_search(query);
+                }
             } else {
                 ctx.request_repaint_after(SEARCH_DEBOUNCE - typed.elapsed());
             }
@@ -2054,6 +2267,720 @@ impl App {
             return;
         }
         self.settings.save(&self.dirs.settings_file());
+    }
+
+    fn import_local_playlist(&mut self, name: String, text: String, replace: Option<u64>) {
+        let result = LocalPlaylist::from_clipboard(rand::random(), &name, &text)
+            .and_then(|playlist| self.store_local_playlist(playlist, replace));
+        self.local_playlist_error = result.err();
+    }
+
+    fn change_local_playlist<T>(
+        &mut self,
+        id: u64,
+        change: impl FnOnce(&mut LocalPlaylist) -> T,
+    ) -> Result<T, String> {
+        let Some(index) = self.local_playlist_index(id) else {
+            return Err("That playlist was removed.".into());
+        };
+        let previous = self.settings.local_playlists[index].clone();
+        let outcome = change(&mut self.settings.local_playlists[index]);
+        if !self.write_local_playlists() {
+            self.settings.local_playlists[index] = previous;
+            return Err("Couldn’t save the playlist on this device.".into());
+        }
+        Ok(outcome)
+    }
+
+    fn rename_local_playlist(&mut self, id: u64, name: String) {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            self.local_playlist_error =
+                Some("Enter a playlist name of up to 100 characters.".into());
+            return;
+        }
+        if let Err(error) =
+            self.change_local_playlist(id, |playlist| playlist.name = name.to_owned())
+        {
+            self.local_playlist_error = Some(error);
+        }
+    }
+
+    fn remove_local_playlist_track(&mut self, playlist: u64, track: usize) {
+        let removed = self.change_local_playlist(playlist, |playlist| {
+            (track < playlist.tracks.len()).then(|| playlist.tracks.remove(track))
+        });
+        match removed {
+            Ok(Some(removed)) => {
+                self.pending_thumbnail_discards
+                    .extend(removed.artwork_ids().map(str::to_owned));
+                if let Some(rows) = self.local_playlist_candidates.get_mut(&playlist)
+                    && track < rows.len()
+                {
+                    rows.remove(track);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.local_playlist_error = Some(error),
+        }
+    }
+
+    fn move_local_playlist_track(&mut self, playlist: u64, track: usize, up: bool) {
+        if self.local_playlist_matching.contains(&playlist) {
+            return;
+        }
+        let moved = self.change_local_playlist(playlist, |playlist| {
+            let target = if up {
+                track.checked_sub(1)
+            } else {
+                Some(track + 1)
+            };
+            target
+                .filter(|target| *target < playlist.tracks.len())
+                .inspect(|target| playlist.tracks.swap(track, *target))
+        });
+        match moved {
+            Ok(Some(target)) => {
+                if let Some(rows) = self.local_playlist_candidates.get_mut(&playlist)
+                    && target < rows.len()
+                {
+                    rows.swap(track, target);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.local_playlist_error = Some(error),
+        }
+    }
+
+    fn append_local_playlist_tracks(&mut self, playlist: u64, text: String) {
+        let Some(index) = self.local_playlist_index(playlist) else {
+            return;
+        };
+        let name = self.settings.local_playlists[index].name.clone();
+        let result = LocalPlaylist::from_clipboard(playlist, &name, &text).and_then(|added| {
+            let tracks = &mut self.settings.local_playlists[index].tracks;
+            if tracks.len() + added.tracks.len() > crate::local_playlists::MAX_TRACKS {
+                return Err(format!(
+                    "A playlist holds up to {} songs.",
+                    crate::local_playlists::MAX_TRACKS
+                ));
+            }
+            let previous = tracks.len();
+            tracks.extend(added.tracks);
+            if !self.write_local_playlists() {
+                self.settings.local_playlists[index]
+                    .tracks
+                    .truncate(previous);
+                return Err("Couldn’t save the playlist on this device.".into());
+            }
+            self.local_playlist_candidates.remove(&playlist);
+            Ok(())
+        });
+        self.local_playlist_error = result.err();
+    }
+
+    fn import_spotify_export(&mut self, text: &str) {
+        let previous_count = self.settings.local_playlists.len();
+        let result = crate::local_playlists::spotify_export_playlists(
+            text,
+            MAX_PLAYLISTS.saturating_sub(previous_count),
+        )
+        .and_then(|playlists| {
+            self.settings.local_playlists.extend(playlists);
+            if !self.write_local_playlists() {
+                self.settings.local_playlists.truncate(previous_count);
+                return Err("Couldn’t save the playlists on this device.".into());
+            }
+            self.local_playlist_selected = self
+                .settings
+                .local_playlists
+                .get(previous_count)
+                .map(|playlist| playlist.id);
+            self.local_playlist_revision = self.local_playlist_revision.wrapping_add(1);
+            if let Some(id) = self.local_playlist_selected {
+                self.open_imported_playlist(id);
+            }
+            Ok(())
+        });
+        self.local_playlist_error = result.err();
+    }
+
+    fn store_local_playlist(
+        &mut self,
+        mut playlist: LocalPlaylist,
+        replace: Option<u64>,
+    ) -> Result<(), String> {
+        if replace.is_some_and(|id| self.local_playlist_matching.contains(&id)) {
+            return Err("Wait for the recording search to finish before replacing tracks.".into());
+        }
+        let current = replace.and_then(|id| self.local_playlist_index(id));
+        if replace.is_some() && current.is_none() {
+            return Err("That playlist was removed.".into());
+        }
+        if current.is_none() && self.settings.local_playlists.len() >= MAX_PLAYLISTS {
+            return Err(format!(
+                "You can save up to {MAX_PLAYLISTS} local playlists."
+            ));
+        }
+        if let Some(index) = current {
+            let old = &mut self.settings.local_playlists[index];
+            playlist.id = old.id;
+        }
+        let id = playlist.id;
+        if let Some(index) = current {
+            let old = &mut self.settings.local_playlists[index];
+            playlist.reuse_matches(old);
+            playlist.custom_cover = old.custom_cover;
+            if playlist.spotify_cover.is_none() {
+                playlist.spotify_cover.clone_from(&old.spotify_cover);
+            }
+            let old = std::mem::replace(old, playlist);
+            if !self.write_local_playlists() {
+                self.settings.local_playlists[index] = old;
+                return Err("Couldn’t save the playlist on this device.".into());
+            }
+            self.local_playlist_candidates.remove(&old.id);
+            self.pending_thumbnail_discards.extend(
+                old.tracks
+                    .iter()
+                    .flat_map(|track| track.artwork_ids())
+                    .map(str::to_owned),
+            );
+        } else {
+            self.settings.local_playlists.push(playlist);
+            if !self.write_local_playlists() {
+                self.settings.local_playlists.pop();
+                return Err("Couldn’t save the playlist on this device.".into());
+            }
+        }
+        self.local_playlist_selected = Some(id);
+        self.local_playlist_revision = self.local_playlist_revision.wrapping_add(1);
+        self.open_imported_playlist(id);
+        Ok(())
+    }
+
+    fn open_imported_playlist(&mut self, id: u64) {
+        self.show_sign_in = false;
+        self.spotify_playlist_import_pending = false;
+        self.library.filter.clear();
+        self.settings.sidebar_visible = true;
+        self.settings.sidebar_collapsed = false;
+        self.open(Page::ImportedPlaylist(id));
+    }
+
+    fn play_local_playlist(&mut self, id: u64, track: Option<usize>) {
+        self.play_local_playlist_at(id, track, 0);
+    }
+
+    fn play_local_playlist_at(&mut self, id: u64, track: Option<usize>, position_ms: u32) {
+        let Some(playlist) = self
+            .settings
+            .local_playlists
+            .iter()
+            .find(|playlist| playlist.id == id)
+            .cloned()
+        else {
+            self.toast_error("That playlist is no longer on this device.");
+            return;
+        };
+        let rows = crate::local_playlists::local_tracks(&playlist);
+        if rows.is_empty() {
+            self.toast_error("This playlist has no songs to play.");
+            return;
+        }
+        if self.local_mode() || self.alternate_local() {
+            if !matches!(self.local_playback, LocalPlayback::AlternateReady { .. }) {
+                if self.local_mode() && !self.local_engine_started {
+                    self.settle_local_mode();
+                }
+                if matches!(self.local_playback, LocalPlayback::Connecting) {
+                    self.pending_local_playlist = Some((id, track, position_ms));
+                    self.toast("Getting audio ready…");
+                } else {
+                    self.toast_error("Audio is unavailable. Check Playback in Settings.");
+                }
+                return;
+            }
+            let context = format!("local:playlist:{id}");
+            if track.is_none()
+                && self.local.is_active()
+                && position_ms == 0
+                && self.playing_context_uri_str() == Some(context.as_str())
+            {
+                self.toggle_play();
+                return;
+            }
+            let track = track.filter(|&index| index < rows.len());
+            let offset_uri = track.map(|index| rows[index].uri.clone());
+            let start = track
+                .filter(|&index| index >= MAX_QUEUE_TRACKS)
+                .unwrap_or(0);
+            let truncated = rows.len() > MAX_QUEUE_TRACKS;
+            let window = rows
+                .into_iter()
+                .skip(start)
+                .take(MAX_QUEUE_TRACKS)
+                .collect::<Vec<_>>();
+            let spec = LoadSpec {
+                uris: window.iter().map(|row| row.uri.clone()).collect(),
+                offset_uri: offset_uri.clone(),
+                offset_index: track.map(|index| (index - start) as u32),
+                position_ms,
+                known_tracks: window,
+                truncated,
+                play: true,
+                shuffle: self.shuffle_wanted.then_some(true),
+                repeat: self.repeat_wanted,
+                ..LoadSpec::default()
+            };
+            let assumption = AssumedContext {
+                uri: context,
+                shuffle: self.shuffle_wanted.then_some(true),
+                at: Instant::now(),
+            };
+            #[cfg(any(test, feature = "demo"))]
+            if crate::demo::local_interaction(self) {
+                if let Some(state) = crate::demo::play_local(&self.local, spec) {
+                    self.assumed_context = Some(assumption);
+                    self.handle_local(state);
+                } else {
+                    self.toast("This song has no demo match.");
+                }
+                return;
+            }
+            let mut keys = vec![assumption.uri.clone()];
+            self.assumed_context = Some(assumption);
+            if let Some(uri) = &offset_uri {
+                keys.push(uri.clone());
+            }
+            keys.extend(spec.uris.iter().take(8).cloned());
+            self.intent_track = keys
+                .iter()
+                .find(|uri| uri.contains(":track:"))
+                .cloned()
+                .map(|uri| (uri, Instant::now()));
+            self.set_play_pending(keys);
+            self.backend.player(PlayerCommand::Load(spec));
+            self.optimistic_playing = Some((true, Instant::now()));
+            return;
+        }
+        let uris: Vec<String> = rows
+            .iter()
+            .filter(|row| row.uri.starts_with("spotify:track:"))
+            .map(|row| row.uri.clone())
+            .collect();
+        if uris.is_empty() {
+            self.toast_error(
+                "These songs have no Spotify links. Use alternate local audio to play them.",
+            );
+            return;
+        }
+        let index = track
+            .and_then(|index| rows.get(index))
+            .and_then(|row| uris.iter().position(|held| held == &row.uri))
+            .unwrap_or(0) as u32;
+        self.play_request(PlayRequest::tracks(uris).starting_at_index(index), false);
+    }
+
+    fn open_spotify_playlist_picker(&mut self, ctx: &egui::Context) {
+        let connected = self.is_connected() && self.user_id().is_some();
+        if !connected {
+            self.spotify_playlist_import_pending = true;
+            return;
+        }
+        self.spotify_playlist_import_pending = false;
+        self.local_playlist_error = None;
+        if !self.offline
+            && (self.library.playlists.needs_load() || self.library.playlist_fetch.error.is_some())
+        {
+            self.load_playlists();
+        }
+        crate::ui::local_playlists::open_spotify(ctx);
+    }
+
+    pub(crate) fn spotify_playlist_importing(&self) -> Option<&str> {
+        self.spotify_playlist_import
+            .as_ref()
+            .map(|import| import.source.playlist_id.as_str())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn pending_play_keys(&self) -> &[String] {
+        &self.pending_play_keys
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn optimistic_playing(&self) -> bool {
+        self.optimistic_playing.is_some_and(|(playing, _)| playing)
+    }
+
+    fn start_spotify_playlist_import(&mut self, id: String, refresh: Option<u64>) {
+        if self.offline
+            || self.spotify_playlist_import.is_some()
+            || id == LIKED_SONGS_ID
+            || !self.is_connected()
+        {
+            return;
+        }
+        let Some(account_id) = self.user_id() else {
+            return;
+        };
+        let source = SpotifyPlaylistSource {
+            playlist_id: id,
+            account_id: account_id.to_owned(),
+        };
+        let saved = self
+            .settings
+            .local_playlists
+            .iter()
+            .find(|playlist| playlist.spotify_source.as_ref() == Some(&source));
+        let replace = saved.map(|playlist| playlist.id);
+        if replace.is_some_and(|id| self.local_playlist_matching.contains(&id)) {
+            self.local_playlist_error = Some(
+                "Wait for the recording search to finish before refreshing from Spotify.".into(),
+            );
+            return;
+        }
+        if refresh.is_some() && refresh != replace {
+            self.local_playlist_error = Some(
+                "Sign in to the Spotify account this playlist came from to refresh it.".into(),
+            );
+            return;
+        }
+        if replace.is_none() && self.settings.local_playlists.len() >= MAX_PLAYLISTS {
+            self.local_playlist_error = Some(format!(
+                "You can save up to {MAX_PLAYLISTS} local playlists."
+            ));
+            return;
+        }
+
+        let metadata = self.library.playlists.get().and_then(|playlists| {
+            playlists
+                .iter()
+                .find(|playlist| playlist.id == source.playlist_id)
+        });
+        let cover = metadata
+            .and_then(|playlist| pick_image(&playlist.images, 512))
+            .filter(|url| crate::local_playlists::spotify_cover_url(url))
+            .map(str::to_owned);
+        let name = metadata
+            .map(|playlist| playlist.name.as_str())
+            .or_else(|| saved.map(|playlist| playlist.name.as_str()));
+        let name = name.unwrap_or("Spotify playlist");
+        let request = next_view_revision();
+        self.local_playlist_error = None;
+        let import = SpotifyPlaylistImport {
+            request,
+            name: if name.trim().is_empty() {
+                "Spotify playlist".into()
+            } else {
+                name.to_owned()
+            },
+            source,
+            replace,
+            cover,
+        };
+        let id = import.source.playlist_id.clone();
+        self.backend
+            .api(ApiRequest::ImportSpotifyPlaylist { id, request });
+        self.spotify_playlist_import = Some(import);
+    }
+
+    fn finish_spotify_playlist_import(
+        &mut self,
+        id: &str,
+        request: u64,
+        result: crate::backend::ApiResult<Vec<Track>>,
+    ) {
+        if !self
+            .spotify_playlist_import
+            .as_ref()
+            .is_some_and(|import| import.request == request && import.source.playlist_id == id)
+        {
+            return;
+        }
+        let Some(import) = self.spotify_playlist_import.take() else {
+            return;
+        };
+        if !self.is_connected() || self.user_id() != Some(import.source.account_id.as_str()) {
+            return;
+        }
+        let result = result
+            .map_err(|error| {
+                if error.status() == Some(403) {
+                    "Spotify didn’t share the songs in this playlist. Choose one you own or can edit.".into()
+                } else {
+                    error.to_string()
+                }
+            })
+            .and_then(|tracks| self.store_spotify_import(import, tracks));
+        match result {
+            Ok(id) => self.find_local_playlist_matches(id),
+            Err(error) => self.local_playlist_error = Some(error),
+        }
+    }
+
+    fn store_spotify_import(
+        &mut self,
+        import: SpotifyPlaylistImport,
+        tracks: Vec<Track>,
+    ) -> Result<u64, String> {
+        if tracks.is_empty() && import.replace.is_none() {
+            return Err("This Spotify playlist has no songs to import.".into());
+        }
+        let playlist = LocalPlaylist {
+            id: rand::random(),
+            name: import.name,
+            tracks: tracks.into_iter().map(Into::into).collect(),
+            spotify_source: Some(import.source),
+            spotify_cover: import.cover,
+            custom_cover: None,
+        };
+        let id = import.replace.unwrap_or(playlist.id);
+        self.store_local_playlist(playlist, import.replace)?;
+        Ok(id)
+    }
+
+    fn write_local_playlists(&mut self) -> bool {
+        if self.offline {
+            return true;
+        }
+        if let Err(error) = self.settings.try_save(&self.dirs.settings_file()) {
+            log::warn!("unable to save local playlists: {error}");
+            self.toast_error("Couldn’t save local playlists on this device.");
+            return false;
+        }
+        self.settings_dirty = false;
+        self.last_settings_save = Instant::now();
+        true
+    }
+
+    fn local_playlist_index(&self, id: u64) -> Option<usize> {
+        self.settings
+            .local_playlists
+            .iter()
+            .position(|playlist| playlist.id == id)
+    }
+
+    fn choose_local_playlist_cover(&mut self, id: u64, ctx: &egui::Context) {
+        if self.playlist_cover_picker.is_some() || self.local_playlist_index(id).is_none() {
+            return;
+        }
+        match self.backend.choose_playlist_cover(ctx.clone()) {
+            Ok(receiver) => {
+                self.playlist_cover_picker = Some(PlaylistCoverPicker {
+                    playlist: id,
+                    receiver,
+                })
+            }
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    fn finish_local_playlist_cover(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &mut self.playlist_cover_picker else {
+            return;
+        };
+        let id = picker.playlist;
+        let result = match picker.receiver.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            Err(oneshot::error::TryRecvError::Closed) => {
+                Err("Couldn’t open the image picker.".into())
+            }
+        };
+        self.playlist_cover_picker = None;
+        match result {
+            Ok(Some(cover)) => self.set_local_playlist_cover(id, Some(cover), ctx),
+            Ok(None) => {}
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    fn set_local_playlist_cover(&mut self, id: u64, cover: Option<u64>, ctx: &egui::Context) {
+        if let Some(index) = self.local_playlist_index(id) {
+            let previous = std::mem::replace(
+                &mut self.settings.local_playlists[index].custom_cover,
+                cover,
+            );
+            if previous == cover {
+                return;
+            }
+            if self.write_local_playlists() {
+                if let Some(previous) = previous {
+                    ctx.forget_image(&crate::images::playlist_cover_url(previous));
+                    self.backend.delete_playlist_cover(previous);
+                }
+                self.toast(if cover.is_some() {
+                    "Playlist cover saved"
+                } else {
+                    "Custom cover removed"
+                });
+                return;
+            }
+            self.settings.local_playlists[index].custom_cover = previous;
+        }
+        if let Some(cover) = cover {
+            self.backend.delete_playlist_cover(cover);
+        }
+    }
+
+    fn refresh_local_playlist_artwork(&mut self, id: u64, ctx: &egui::Context) {
+        let Some(index) = self.local_playlist_index(id) else {
+            return;
+        };
+        let playlist = &self.settings.local_playlists[index];
+        let thumbnails = playlist
+            .tracks
+            .iter()
+            .flat_map(|track| track.artwork_ids())
+            .filter_map(crate::images::youtube_thumbnail_url);
+        let playing = self.playing_context_uri_str().is_some_and(|uri| {
+            uri.strip_prefix("local:playlist:")
+                .and_then(|value| value.parse().ok())
+                == Some(id)
+        });
+        let current = playing
+            .then(|| {
+                self.local
+                    .resolved_video_id
+                    .as_deref()
+                    .and_then(crate::images::youtube_thumbnail_url)
+            })
+            .flatten();
+        let retrying = self
+            .backend
+            .art()
+            .retry_failed(ctx, thumbnails.chain(current));
+        if playlist.tracks.iter().any(|track| track.selected.is_none()) && !self.offline {
+            self.find_local_playlist_matches(id);
+        } else if retrying {
+            self.toast("Retrying artwork downloads");
+        } else {
+            self.toast("No artwork downloads to retry");
+        }
+    }
+
+    fn find_local_playlist_matches(&mut self, id: u64) {
+        if self.offline || self.local_playlist_matching.contains(&id) {
+            return;
+        }
+        if !self.local_playlist_matching.is_empty() {
+            self.toast("Another playlist is being matched.");
+            return;
+        }
+        if self
+            .spotify_playlist_import
+            .as_ref()
+            .is_some_and(|import| import.replace == Some(id))
+        {
+            self.toast("Wait for the Spotify refresh to finish.");
+            return;
+        }
+        let Some(playlist) = self
+            .settings
+            .local_playlists
+            .iter()
+            .find(|playlist| playlist.id == id)
+        else {
+            return;
+        };
+        if playlist.tracks.iter().all(|track| track.selected.is_some()) {
+            return;
+        }
+        self.local_playlist_matching.insert(id);
+        self.local_playlist_progress = Some((
+            0,
+            playlist
+                .tracks
+                .iter()
+                .filter(|track| track.selected.is_none())
+                .count(),
+        ));
+        self.local_playlist_failed.remove(&id);
+        self.backend.send(Command::FindLocalPlaylistMatches {
+            playlist: id,
+            tracks: playlist.tracks.clone(),
+        });
+    }
+
+    fn finish_local_playlist_matching(
+        &mut self,
+        id: u64,
+        tracks: Vec<crate::local_playlists::LocalTrackMatches>,
+        failed: Vec<usize>,
+    ) {
+        self.local_playlist_matching.remove(&id);
+        self.local_playlist_progress = None;
+        if !failed.is_empty() {
+            self.local_playlist_failed.insert(id, failed);
+        }
+        let Some(index) = self.local_playlist_index(id) else {
+            return;
+        };
+        let playlist = &mut self.settings.local_playlists[index];
+        if playlist.tracks.len() != tracks.len() {
+            self.toast_error("Couldn’t load matches. Try again.");
+            return;
+        }
+        let previous = playlist.tracks.clone();
+        let candidates = playlist
+            .tracks
+            .iter_mut()
+            .zip(tracks)
+            .map(|(track, result)| {
+                if let Some(title) = result.title {
+                    track.title = title;
+                }
+                if track.selected.is_none() {
+                    track.selected = result.selected;
+                }
+                result.candidates
+            })
+            .collect();
+        self.local_playlist_candidates.insert(id, candidates);
+        if !self.write_local_playlists() {
+            self.settings.local_playlists[index].tracks = previous;
+        }
+    }
+
+    fn select_local_playlist_match(&mut self, id: u64, index: usize, candidate: usize) {
+        let Some(candidate) = self
+            .local_playlist_candidates
+            .get(&id)
+            .and_then(|tracks| tracks.get(index))
+            .and_then(|options| options.get(candidate))
+        else {
+            return;
+        };
+        if self.set_local_playlist_match(id, index, Some(candidate.clone())) {
+            self.toast("Recording saved");
+        }
+    }
+
+    fn set_local_playlist_match(
+        &mut self,
+        id: u64,
+        index: usize,
+        candidate: Option<crate::alternate::Candidate>,
+    ) -> bool {
+        let Some(playlist) = self.local_playlist_index(id) else {
+            return false;
+        };
+        let Some(track) = self.settings.local_playlists[playlist]
+            .tracks
+            .get_mut(index)
+        else {
+            return false;
+        };
+        let previous = std::mem::replace(&mut track.selected, candidate);
+        if !self.write_local_playlists() {
+            self.settings.local_playlists[playlist].tracks[index].selected = previous;
+            return false;
+        }
+        self.pending_thumbnail_discards
+            .extend(previous.map(|recording| recording.id));
+        true
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -2207,7 +3134,7 @@ impl App {
         }
         let presence = now
             .filter(|now| now.local && now.playing)
-            .map(Presence::from_now_playing);
+            .map(|now| Presence::from_now_playing(now, self.local.resolved_video_id.as_deref()));
         self.discord
             .get_or_insert_with(DiscordPresence::spawn)
             .show(presence);
@@ -2487,7 +3414,7 @@ impl App {
         match page {
             Page::Home => self.load_home(false),
             Page::TopSongs => self.load_top_songs(false),
-            Page::Search => {}
+            Page::Search | Page::ImportedPlaylist(_) => {}
             Page::LikedSongs => {
                 if !self.library.liked.loaded_once {
                     self.load_more(Page::LikedSongs);
@@ -3437,6 +4364,13 @@ impl App {
                     }
                 }
             },
+            ApiResponse::SpotifyPlaylistImport {
+                id,
+                request,
+                result,
+            } => {
+                self.finish_spotify_playlist_import(&id, request, result);
+            }
             ApiResponse::Playlist {
                 id,
                 generation,
@@ -4310,6 +5244,7 @@ impl App {
             self.history.remove(0);
         }
         self.history_index = self.history.len() - 1;
+        self.session_dirty = true;
         self.show_devices = false;
         self.ensure_loaded(page);
     }
@@ -4867,6 +5802,30 @@ impl App {
         let Some(track) = self.resume_track.clone() else {
             return false;
         };
+        if let Some(id) = self
+            .resume_context
+            .as_deref()
+            .and_then(|uri| uri.strip_prefix("local:playlist:"))
+            .and_then(|id| id.parse().ok())
+        {
+            let Some(playlist_index) = self.local_playlist_index(id) else {
+                return false;
+            };
+            let rows = crate::local_playlists::local_tracks(
+                &self.settings.local_playlists[playlist_index],
+            );
+            let index = rows.iter().position(|row| row.uri == track);
+            self.play_local_playlist_at(
+                id,
+                index,
+                if index.is_some() {
+                    self.resume_position_ms
+                } else {
+                    0
+                },
+            );
+            return true;
+        }
         let mut request = match self.resume_context.clone() {
             Some(context) => PlayRequest::context(context).starting_at_uri(track),
             None => PlayRequest::tracks(vec![track]),
@@ -4878,6 +5837,15 @@ impl App {
 
     fn toggle_play(&mut self) {
         if !self.require_transport() {
+            return;
+        }
+        #[cfg(any(test, feature = "demo"))]
+        if crate::demo::local_interaction(self) {
+            if let Some(state) = crate::demo::toggle_local(&self.local) {
+                self.handle_local(state);
+            } else {
+                self.toast("Pick something to play");
+            }
             return;
         }
         let playing = self.now_playing().map(|now| now.playing);
@@ -5752,6 +6720,9 @@ impl App {
                 self.search.query = query.clone();
                 self.search.typed_at = None;
                 self.open(Page::Search);
+                if self.local_mode() {
+                    return;
+                }
                 if typed {
                     self.submit_typed_search(query.trim().to_string());
                 } else {
@@ -5792,28 +6763,120 @@ impl App {
                 }
             }
             Action::Reload(page) => self.reload(page),
-            Action::SignIn => {
-                self.backend.send(Command::SignIn);
+            Action::SignInWithPersonalApp(client_id) => {
+                if self.offline {
+                    return;
+                }
+                let client_id = client_id.trim();
+                if !crate::auth::valid_client_id(client_id) {
+                    self.handle_auth(AuthStatus::Failed(
+                        "Copy the Client ID from your Spotify app settings and try again.".into(),
+                    ));
+                    return;
+                }
+                self.settings.web_client_id = Some(client_id.to_owned());
+                self.save_settings();
                 self.handle_auth(AuthStatus::SignedOut);
                 self.auth = AuthStatus::Connecting;
+                self.backend.send(Command::SignIn {
+                    client_id: client_id.to_owned(),
+                });
             }
-            Action::CancelSignIn => {
-                self.backend.send(Command::CancelSignIn);
-                self.sign_in_url = None;
-                self.auth = AuthStatus::SignedOut;
-            }
-            Action::ConfigurePersonalWebApp => {
-                self.personal_web_authorizing = self.settings.web_client_id.is_some();
-                self.save_settings();
-                self.backend.send(Command::ConfigurePersonalWebApp(
-                    self.settings.web_client_id.clone(),
-                ));
-            }
+            Action::CancelSignIn => self.backend.send(Command::CancelSignIn),
             Action::SignOut => {
+                self.spotify_playlist_import_pending = false;
                 self.backend.send(Command::SignOut);
                 self.handle_auth(AuthStatus::SignedOut);
                 self.history = vec![Page::Home];
                 self.history_index = 0;
+            }
+            Action::OpenSpotifyPlaylistPicker => self.open_spotify_playlist_picker(ctx),
+            Action::ImportSpotifyPlaylist { id, refresh } => {
+                self.start_spotify_playlist_import(id, refresh);
+            }
+            Action::ImportSpotifyExport(text) => self.import_spotify_export(&text),
+            Action::ImportLocalPlaylist {
+                name,
+                text,
+                replace,
+            } => {
+                self.import_local_playlist(name, text, replace);
+            }
+            Action::OpenLocalPlaylist(id) => self.local_playlist_selected = Some(id),
+            Action::ShowSignIn => self.show_sign_in = true,
+            Action::OpenLocalLibrary => {
+                self.show_sign_in = false;
+                self.spotify_playlist_import_pending = false;
+            }
+            Action::PlayLocalPlaylist { id, track } => self.play_local_playlist(id, track),
+            Action::FindLocalPlaylistMatches(id) => self.find_local_playlist_matches(id),
+            Action::RefreshLocalPlaylistArtwork(id) => self.refresh_local_playlist_artwork(id, ctx),
+            Action::ChooseLocalPlaylistCover(id) => self.choose_local_playlist_cover(id, ctx),
+            Action::ResetLocalPlaylistCover(id) => self.set_local_playlist_cover(id, None, ctx),
+            Action::SelectLocalPlaylistMatch {
+                playlist,
+                track,
+                candidate,
+            } => {
+                self.select_local_playlist_match(playlist, track, candidate);
+            }
+            Action::RenameLocalPlaylist { playlist, name } => {
+                self.rename_local_playlist(playlist, name)
+            }
+            Action::RemoveLocalPlaylistTrack { playlist, track } => {
+                self.remove_local_playlist_track(playlist, track)
+            }
+            Action::MoveLocalPlaylistTrack {
+                playlist,
+                track,
+                up,
+            } => self.move_local_playlist_track(playlist, track, up),
+            Action::AppendLocalPlaylistTracks { playlist, text } => {
+                self.append_local_playlist_tracks(playlist, text)
+            }
+            Action::ResetLocalPlaylistMatch { playlist, track } => {
+                if self.set_local_playlist_match(playlist, track, None)
+                    && let Some(matches) = self
+                        .local_playlist_candidates
+                        .get_mut(&playlist)
+                        .and_then(|rows| rows.get_mut(track))
+                {
+                    matches.clear();
+                }
+            }
+            Action::RemoveLocalPlaylist(id) => {
+                let Some(index) = self.local_playlist_index(id) else {
+                    return;
+                };
+                let playlist = self.settings.local_playlists.remove(index);
+                if !self.write_local_playlists() {
+                    self.settings.local_playlists.insert(index, playlist);
+                    return;
+                }
+                if let Some(cover) = playlist.custom_cover {
+                    ctx.forget_image(&crate::images::playlist_cover_url(cover));
+                    self.backend.delete_playlist_cover(cover);
+                }
+                self.pending_thumbnail_discards.extend(
+                    playlist
+                        .tracks
+                        .iter()
+                        .flat_map(|track| track.artwork_ids())
+                        .map(str::to_owned),
+                );
+                self.local_playlist_candidates.remove(&id);
+                self.local_playlist_failed.remove(&id);
+                if *self.page() == Page::ImportedPlaylist(id) {
+                    self.history[self.history_index] = Page::Home;
+                    self.session_dirty = true;
+                }
+                if self.local_playlist_selected == Some(id) {
+                    self.local_playlist_selected = self
+                        .settings
+                        .local_playlists
+                        .first()
+                        .map(|playlist| playlist.id);
+                }
             }
             Action::ToggleSidebar => {
                 self.settings.sidebar_visible = !self.settings.sidebar_visible;
@@ -5885,7 +6948,11 @@ impl App {
             }
             Action::RestartEngine => {
                 if self.user.is_none() {
-                    self.notify_loading_account();
+                    if !self.offline
+                        && matches!(self.auth, AuthStatus::SignedOut | AuthStatus::Failed(_))
+                    {
+                        self.start_signed_out_audio();
+                    }
                     return;
                 }
                 if !self.is_confirmed_premium() {
@@ -6301,11 +7368,14 @@ impl App {
     pub fn pump(&mut self, ctx: &egui::Context) {
         self.handle_control_commands();
         self.handle_events(ctx);
+        self.settle_local_mode();
+        self.finish_local_playlist_cover(ctx);
         self.finish_update_download();
         self.handle_media_commands();
         self.handle_tray();
         self.tick(ctx);
         self.apply_actions(ctx);
+        self.discard_unused_thumbnails(ctx, true);
     }
 
     /// Everything that must keep happening whether or not a window exists:
@@ -6322,11 +7392,12 @@ impl App {
         let ctx = &ctx;
         self.apply_theme(ctx);
         self.lock_scroll_axis(ctx);
+        if self.spotify_playlist_import_pending && self.is_connected() && self.user_id().is_some() {
+            self.open_spotify_playlist_picker(ctx);
+        }
         // The mini player has no sign-in screen; someone who needs one gets
         // the big window.
-        let needs_sign_in = !(self.is_connected() && self.user.is_some())
-            && !matches!(self.auth, AuthStatus::Connecting | AuthStatus::Starting)
-            && !(self.is_connected() && self.user.is_none());
+        let needs_sign_in = self.sign_in_visible();
         if self.settings.winamp_window && needs_sign_in && !self.switch_intent {
             self.actions.push(Action::ToggleWinampWindow);
         }
@@ -6531,7 +7602,14 @@ impl App {
 
     /// Final teardown at real quit.
     pub fn shutdown(&mut self) -> Option<PreparedUpdate> {
+        if let Some(mut picker) = self.playlist_cover_picker.take() {
+            picker.receiver.close();
+            if let Ok(Ok(Some(cover))) = picker.receiver.try_recv() {
+                self.backend.art().delete_playlist_cover(cover);
+            }
+        }
         self.save_state();
+        self.discard_unused_thumbnails(&egui::Context::default(), false);
         self.backend.shutdown();
         self.finish_update_download();
         match self.update_install.take() {
@@ -7522,19 +8600,13 @@ mod tests {
     }
 
     #[test]
-    fn verified_personal_app_finishes_authorizing() {
+    fn signing_out_keeps_the_client_id_for_next_sign_in() {
         let mut app = test_app();
-        app.personal_web_authorizing = true;
-        app.handle_web_app(None);
-        assert!(app.personal_web_authorizing);
-        let client_id = "5542003f03a9432ead9d90bd0e45822b".to_string();
-        app.settings.web_client_id = Some(client_id.clone());
-        app.handle_web_app(Some(client_id.clone()));
-        assert!(!app.personal_web_authorizing);
-        assert_eq!(app.web_app.as_deref(), Some(client_id.as_str()));
-        app.handle_auth(AuthStatus::SignedOut);
-        assert!(app.web_app.is_none());
-        assert!(!app.personal_web_authorizing);
+        let client_id = "0123456789abcdef0123456789abcdef";
+        app.settings.web_client_id = Some(client_id.to_owned());
+        app.apply(Action::SignOut, &egui::Context::default());
+        assert!(matches!(app.auth, AuthStatus::SignedOut));
+        assert_eq!(app.settings.web_client_id.as_deref(), Some(client_id));
         app.backend.shutdown();
     }
 
@@ -8950,6 +10022,86 @@ mod tests {
         assert_eq!(
             changed.currently_playing.as_ref().map(|item| item.uri()),
             Some("spotify:track:two")
+        );
+    }
+
+    fn test_local_playlist(id: u64) -> LocalPlaylist {
+        LocalPlaylist {
+            id,
+            name: "Test".into(),
+            tracks: vec![
+                crate::local_playlists::LocalPlaylistTrack {
+                    title: "One More Time".into(),
+                    artist: Some("Daft Punk".into()),
+                    spotify_id: Some("63g5hKbNqyO1aTnJfOwJzZ".into()),
+                    duration_ms: None,
+                    played_cover: None,
+                    selected: Some(crate::alternate::Candidate {
+                        id: "FGBhQbmPwH8".into(),
+                        title: "One More Time".into(),
+                        uploader: "Daft Punk".into(),
+                        duration_ms: None,
+                    }),
+                },
+                crate::local_playlists::LocalPlaylistTrack {
+                    title: "Lisztomania".into(),
+                    artist: Some("Phoenix".into()),
+                    spotify_id: None,
+                    duration_ms: None,
+                    selected: None,
+                    played_cover: None,
+                },
+            ],
+            spotify_source: None,
+            spotify_cover: None,
+            custom_cover: None,
+        }
+    }
+
+    #[test]
+    fn local_playlist_plays_through_alternate_audio() {
+        let mut app = test_app();
+        app.user = Some(user_with_product("free"));
+        app.settings.playback_backend = PlaybackBackend::Alternate;
+        app.local_playback = LocalPlayback::AlternateReady {
+            source: "test".into(),
+        };
+        app.settings.local_playlists.push(test_local_playlist(41));
+        app.play_local_playlist(41, None);
+        assert!(app.optimistic_playing.is_some());
+        let keys = &app.pending_play_keys;
+        assert!(
+            keys.iter()
+                .any(|uri| uri == "spotify:track:63g5hKbNqyO1aTnJfOwJzZ")
+        );
+        assert!(keys.iter().any(|uri| uri == "oxidify:local:41:1"));
+        assert_eq!(
+            app.intent_track.as_ref().map(|(uri, _)| uri.as_str()),
+            Some("spotify:track:63g5hKbNqyO1aTnJfOwJzZ")
+        );
+    }
+
+    #[test]
+    fn local_playlist_plays_spotify_links_on_connect() {
+        let mut app = test_app();
+        app.user = Some(user_with_product("premium"));
+        app.selected_device = Some("device-1".into());
+        app.settings.local_playlists.push(test_local_playlist(42));
+        app.play_local_playlist(42, Some(0));
+        assert!(app.optimistic_playing.is_some());
+        assert_eq!(
+            app.intent_track.as_ref().map(|(uri, _)| uri.as_str()),
+            Some("spotify:track:63g5hKbNqyO1aTnJfOwJzZ")
+        );
+        let mut app = test_app();
+        app.user = Some(user_with_product("premium"));
+        app.selected_device = Some("device-1".into());
+        app.settings.local_playlists.push(test_local_playlist(43));
+        app.play_local_playlist(43, Some(1));
+        assert!(app.optimistic_playing.is_some());
+        assert_eq!(
+            app.intent_track.as_ref().map(|(uri, _)| uri.as_str()),
+            Some("spotify:track:63g5hKbNqyO1aTnJfOwJzZ")
         );
     }
 }

@@ -172,7 +172,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         ui.add_space(4.0);
         let context = RowContext::Uris(vec![current.uri().to_string()]);
         ui.push_id("now-playing", |ui| {
-            widgets::track_row(
+            widgets::track_row_with_cover(
                 ui,
                 app,
                 TrackRow {
@@ -189,6 +189,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     shift: 0.0,
                     moves: None,
                 },
+                now.as_ref()
+                    .filter(|now| now.uri == current.uri())
+                    .and_then(|now| now.art_small.as_deref()),
             );
         });
         ui.add_space(14.0);
@@ -218,13 +221,24 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     };
     let items = queue.queue;
     widgets::virtual_rows(ui, items.len(), row_height, |ui, index| {
-        widgets::track_row(
+        let item = &items[index];
+        let cover = if item.image(64).is_none_or(str::is_empty) && app.alternate_local() {
+            app.local
+                .queue
+                .get(index)
+                .filter(|track| track.uri == item.uri())
+                .and_then(|track| track.video_id.as_deref())
+                .and_then(crate::images::youtube_thumbnail_url)
+        } else {
+            None
+        };
+        widgets::track_row_with_cover(
             ui,
             app,
             TrackRow {
                 index,
                 number: Some(index + 1),
-                item: &items[index],
+                item,
                 context: &context,
                 show_cover: true,
                 show_album: !compact,
@@ -235,6 +249,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                 shift: 0.0,
                 moves: None,
             },
+            cover.as_deref(),
         );
     });
 }

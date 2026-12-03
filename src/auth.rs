@@ -32,7 +32,7 @@ pub const PLAYBACK_REDIRECT_PORT: u16 = 8898;
 
 /// The public Web API application shared by spotify-player, ncspot, and
 /// Omarchy Spotify.
-pub const DEFAULT_WEB_CLIENT_ID: &str = "d420a117a32841c2b3474932e49fb54b";
+const LEGACY_WEB_CLIENT_ID: &str = "d420a117a32841c2b3474932e49fb54b";
 pub const WEB_REDIRECT_PORT: u16 = 8989;
 
 pub const REDIRECT_PATH: &str = "/login";
@@ -92,18 +92,10 @@ impl Grant {
         }
     }
 
-    pub fn shared_web_api() -> Self {
-        Self {
-            client_id: DEFAULT_WEB_CLIENT_ID.to_string(),
-            redirect_port: WEB_REDIRECT_PORT,
-            scopes: WEB_SCOPES,
-        }
-    }
-
     pub fn personal_web_api(client_id: &str) -> Result<Self> {
         let client_id = client_id.trim();
-        if client_id.is_empty() {
-            bail!("a personal Spotify Client ID is required");
+        if !valid_client_id(client_id) {
+            bail!("Copy the 32-character Client ID from your own app in Spotify’s dashboard.");
         }
         Ok(Self {
             client_id: client_id.to_string(),
@@ -113,8 +105,24 @@ impl Grant {
     }
 
     pub fn redirect_uri(&self) -> String {
-        format!("http://127.0.0.1:{}{REDIRECT_PATH}", self.redirect_port)
+        redirect_uri(self.redirect_port)
     }
+}
+
+fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}{REDIRECT_PATH}")
+}
+
+pub fn web_redirect_uri() -> String {
+    redirect_uri(WEB_REDIRECT_PORT)
+}
+
+pub fn valid_client_id(client_id: &str) -> bool {
+    let client_id = client_id.trim();
+    client_id.len() == 32
+        && client_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !client_id.eq_ignore_ascii_case(LEGACY_WEB_CLIENT_ID)
+        && !client_id.eq_ignore_ascii_case(PLAYBACK_CLIENT_ID)
 }
 
 /// A started sign-in: the URL to open and the secrets needed to finish it.
@@ -370,6 +378,8 @@ pub struct StoredToken {
     pub expires_at: u64,
     #[serde(default)]
     pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_account: Option<String>,
 }
 
 impl StoredToken {
@@ -388,6 +398,7 @@ impl StoredToken {
             refresh_token,
             expires_at: now_secs() + response.expires_in.unwrap_or(3600),
             scope: response.scope.unwrap_or_default(),
+            verified_account: None,
         })
     }
 
@@ -430,7 +441,7 @@ impl StoredToken {
         let Some(token) = Self::load(legacy) else {
             return Ok(());
         };
-        let target = if token.client_id == DEFAULT_WEB_CLIENT_ID {
+        let target = if token.client_id == LEGACY_WEB_CLIENT_ID {
             shared
         } else {
             personal
@@ -482,9 +493,9 @@ main{{max-width:28rem;padding:2.5rem;border-radius:1.25rem;background:#181b20;bo
 
 fn success_page() -> String {
     page(
-        "Signed in to Oxidify",
-        "You're signed in",
-        "You can close this tab and go back to Oxidify.",
+        "Return to Oxidify",
+        "Spotify approval received",
+        "You can close this tab and go back to Oxidify to finish connecting.",
         "#4d9fff",
     )
 }
@@ -504,14 +515,12 @@ mod tests {
 
     #[test]
     fn begin_produces_valid_pkce_material() {
-        let flow = begin(Grant::shared_web_api());
+        let client_id = "0123456789abcdef0123456789abcdef";
+        let flow = begin(Grant::personal_web_api(client_id).unwrap());
         assert!(flow.verifier.len() >= 43);
         assert!(flow.url.contains("code_challenge_method=S256"));
         assert!(flow.url.contains(&format!("state={}", flow.state)));
-        assert!(
-            flow.url
-                .contains(&format!("client_id={DEFAULT_WEB_CLIENT_ID}"))
-        );
+        assert!(flow.url.contains(&format!("client_id={client_id}")));
         assert!(flow.url.contains("8989"));
         let playback = begin(Grant::playback());
         assert!(
@@ -524,8 +533,16 @@ mod tests {
 
     #[test]
     fn personal_client_id_is_validated_at_the_boundary() {
-        assert_eq!(Grant::personal_web_api("  abc ").unwrap().client_id, "abc");
-        assert!(Grant::personal_web_api("  ").is_err());
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            Grant::personal_web_api(&format!("  {id} "))
+                .unwrap()
+                .client_id,
+            id
+        );
+        for invalid in ["", "abc", LEGACY_WEB_CLIENT_ID, PLAYBACK_CLIENT_ID] {
+            assert!(Grant::personal_web_api(invalid).is_err());
+        }
     }
 
     #[test]
@@ -533,7 +550,7 @@ mod tests {
         let grant = Grant::personal_web_api("0123456789abcdef0123456789abcdef").unwrap();
         let redirect = grant.redirect_uri();
         assert_eq!(redirect, "http://127.0.0.1:8989/login");
-        assert_eq!(redirect, Grant::shared_web_api().redirect_uri());
+        assert_eq!(redirect, web_redirect_uri());
         let flow = begin(grant);
         let url = reqwest::Url::parse(&flow.url).unwrap();
         assert_eq!(
@@ -611,7 +628,7 @@ mod tests {
         let shared = dir.join("shared.json");
         let personal = dir.join("personal.json");
         for (client_id, target) in [
-            (DEFAULT_WEB_CLIENT_ID, &shared),
+            (LEGACY_WEB_CLIENT_ID, &shared),
             ("personal-client", &personal),
         ] {
             let token = StoredToken {

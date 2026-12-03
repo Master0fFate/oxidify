@@ -92,15 +92,7 @@ pub fn sanitize_video_id(raw: &str) -> Option<&str> {
         let last = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
         last.split('?').next().unwrap_or(last)
     };
-    if id.len() == 11
-        && id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    {
-        Some(id)
-    } else {
-        None
-    }
+    crate::util::valid_youtube_id(id).then_some(id)
 }
 
 #[derive(Debug, Deserialize)]

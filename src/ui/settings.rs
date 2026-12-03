@@ -114,11 +114,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         &[
             "account",
             "sign out",
+            "spotify app",
             "personal app",
             "client id",
-            "redirect",
-            "authorize",
-            "developer dashboard",
         ],
         &query,
         |ui| {
@@ -173,156 +171,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
             ui.add_space(10.0);
-            let mut client_id = app.settings.web_client_id.clone().unwrap_or_default();
             search_row(
                 ui,
                 &query,
                 &palette,
-                "Personal app",
-                "Make it even faster with your own Spotify Development Mode app as optional acceleration. Oxidify keeps the shared app for catalog coverage and external playlists.",
-                |ui| {
-                    let response = Frame::new()
-                        .fill(palette.surface)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut client_id)
-                                    .hint_text(egui::RichText::new("Client ID").color(palette.dim))
-                                    .font(theme::regular(13.0))
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(200.0),
-                            )
-                        })
-                        .inner;
-                    if response.changed() {
-                        let trimmed = client_id.trim().to_string();
-                        app.settings.web_client_id = (!trimmed.is_empty()).then_some(trimmed);
-                        changed = true;
-                    }
-                },
+                "Spotify app",
+                "To switch Spotify apps, sign out and enter the new Client ID on the sign-in screen.",
+                |_| {},
             );
-            let wanted = app
-                .settings
-                .web_client_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(str::to_string);
-            let in_use = wanted
-                .as_deref()
-                .is_some_and(|wanted| app.web_app.as_deref() == Some(wanted));
-            let help_id = egui::Id::unique("personal-web-app-help");
-            let mut show_help = !in_use
-                && ui
-                    .data(|data| data.get_temp::<bool>(help_id))
-                    .unwrap_or(false);
-            if !in_use {
-                search_row(
-                    ui,
-                    &query,
-                    &palette,
-                    "Setup guide",
-                    "Set up a personal app in Spotify's developer dashboard. App owners need Premium.",
-                    |ui| {
-                        if theme::pill_button(ui, &palette, "Show me how", false).clicked() {
-                            show_help = !show_help;
-                            ui.data_mut(|data| data.insert_temp(help_id, show_help));
-                        }
-                    },
-                );
-            }
-            let redirect_uri = crate::auth::Grant::shared_web_api().redirect_uri();
-            search_row(
-                ui,
-                &query,
-                &palette,
-                "Required Redirect URI",
-                &redirect_uri,
-                |ui| {
-                    if theme::pill_button(ui, &palette, "Copy URI", false).clicked() {
-                        ui.ctx().copy_text(redirect_uri.clone());
-                    }
-                },
-            );
-            ui.add(egui::Label::new(egui::RichText::new("In your Spotify app's Settings, add this exact Redirect URI and save before authorizing. Use 127.0.0.1, not localhost; no trailing slash.").font(theme::regular(13.0)).color(palette.secondary)).wrap());
-            if show_help {
-                ui.add_space(8.0);
-                for step in [
-                    "1. Open the developer dashboard and sign in with your Spotify Premium account.",
-                    "2. Create an app (or open your existing app). Enter a name and description, select Web API, and accept Spotify's terms.",
-                    "3. In the app's Settings, add the Required Redirect URI shown above, then save.",
-                    "4. Copy the Client ID (not the Client Secret) and paste it into Oxidify's Client ID field.",
-                    "5. Click Authorize below and sign in with the same Spotify account you use in Oxidify. If another account uses your app, add it under User Management first.",
-                ] {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(step)
-                                .font(theme::regular(13.0))
-                                .color(palette.secondary),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(4.0);
-                }
-                if theme::pill_button(ui, &palette, "Open developer dashboard", false).clicked() {
-                    app.actions.push(Action::OpenUrl(
-                        "https://developer.spotify.com/dashboard".into(),
-                    ));
-                }
-            }
-            if in_use {
-                search_row(
-                    ui,
-                    &query,
-                    &palette,
-                    "Authorized",
-                    "Supported requests use your app. Shared catalog coverage stays available.",
-                    |ui| {
-                        if theme::pill_button(ui, &palette, "Remove", false).clicked() {
-                            app.settings.web_client_id = None;
-                            app.actions.push(Action::ConfigurePersonalWebApp);
-                        }
-                    },
-                );
-            } else if app.personal_web_authorizing {
-                search_row(
-                    ui,
-                    &query,
-                    &palette,
-                    "Authorizing…",
-                    "Finish in your browser, then wait while Oxidify verifies your Spotify account.",
-                    |ui| {
-                        ui.spinner();
-                    },
-                );
-            } else if wanted.is_some() {
-                search_row(
-                    ui,
-                    &query,
-                    &palette,
-                    "Authorize app",
-                    "Spotify opens once to verify that both sessions belong to this account.",
-                    |ui| {
-                        if theme::pill_button(ui, &palette, "Authorize", true).clicked() {
-                            app.actions.push(Action::ConfigurePersonalWebApp);
-                        }
-                    },
-                );
-            } else if app.web_app.is_some() {
-                search_row(
-                    ui,
-                    &query,
-                    &palette,
-                    "Remove personal app",
-                    "Shared access remains signed in.",
-                    |ui| {
-                        if theme::pill_button(ui, &palette, "Remove", false).clicked() {
-                            app.actions.push(Action::ConfigurePersonalWebApp);
-                        }
-                    },
-                );
-            }
         },
     );
 
@@ -558,7 +414,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 },
             );
-            let (status, detail, action) = match (&app.local_playback, app.settings.playback_backend) {
+            let playback_backend = if app.local_mode() {
+                PlaybackBackend::Alternate
+            } else {
+                app.settings.playback_backend
+            };
+            let (status, detail, action) = match (&app.local_playback, playback_backend) {
             (crate::backend::LocalPlayback::AlternateReady { source }, _) => (
                 "Ready",
                 format!("This computer plays matched third-party audio locally ({source}). Not Spotify Connect."),
@@ -583,9 +444,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (crate::backend::LocalPlayback::Unavailable, PlaybackBackend::Alternate)
             | (crate::backend::LocalPlayback::Ready { .. }, PlaybackBackend::Alternate) => (
                 "Not applied",
-                "Apply playback settings to start alternate local audio."
-                    .to_string(),
-                None,
+                "Start playback on this computer without connecting Spotify.".to_string(),
+                Some("Start audio"),
             ),
             (crate::backend::LocalPlayback::Unavailable, _) => (
                 "Not set up",
@@ -603,7 +463,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 |ui| {
                     if let Some(label) = action {
                         if theme::pill_button(ui, &palette, label, true).clicked() {
-                            if app.settings.playback_backend == PlaybackBackend::Alternate {
+                            if playback_backend == PlaybackBackend::Alternate {
                                 app.actions.push(Action::RestartEngine);
                                 playback_dirty = false;
                             } else {
@@ -889,7 +749,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &query,
                 &palette,
                 "Show on Discord",
-                "Your Discord status shows the song playing on this computer, with its cover.",
+                "Show the song playing on this computer with artwork or the Oxidify logo.",
                 |ui| {
                     if widgets::switch(ui, &palette, &mut app.settings.discord_presence).changed() {
                         changed = true;
@@ -1324,9 +1184,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "sign-in",
             "credentials",
             "library",
+            "local playlists",
+            "import",
         ],
         &query,
         |ui| {
+            search_row(
+                ui,
+                &query,
+                &palette,
+                "Import playlists",
+                "Imported playlists appear in Your Library and stay on this device.",
+                |ui| super::local_library::import_button(app, ui),
+            );
             search_row(
                 ui,
                 &query,

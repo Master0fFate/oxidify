@@ -43,6 +43,7 @@ struct Entry {
 enum Source {
     Liked,
     Playlist(usize),
+    Imported(usize),
     Album(usize),
     Artist(usize),
     Show(usize),
@@ -87,7 +88,7 @@ fn library_playlist(app: &App, index: usize) -> &Playlist {
 
 fn source_uri(app: &App, source: Source) -> &str {
     match source {
-        Source::Liked => "",
+        Source::Liked | Source::Imported(_) => "",
         Source::Playlist(index) => &library_playlist(app, index).uri,
         Source::Album(index) => &app.library.albums.items[index].album.uri,
         Source::Artist(index) => &app.library.artists.items[index].uri,
@@ -95,18 +96,32 @@ fn source_uri(app: &App, source: Source) -> &str {
     }
 }
 
+fn entry_playing(entry: &Entry, context: Option<&str>) -> bool {
+    match entry.page {
+        Page::ImportedPlaylist(id) => {
+            context
+                .and_then(|uri| uri.strip_prefix("local:playlist:"))
+                .and_then(|id| id.parse().ok())
+                == Some(id)
+        }
+        _ => !entry.uri.is_empty() && context == Some(entry.uri.as_str()),
+    }
+}
+
 fn slot_entry(app: &App, slot: Slot) -> Entry {
-    let entry = |images: &[Image], name: &str, subtitle: String, page: Page, uri: &str| Entry {
-        image: pick_image(images, 64).map(str::to_string),
-        name: name.to_string(),
-        subtitle,
-        page,
-        uri: uri.to_string(),
-        round: matches!(slot.source, Source::Artist(_)),
-        liked: false,
-        owned: slot.owned(app),
-        playlist_index: slot.playlist_index(),
-    };
+    let thumbnail = |images: &[Image]| pick_image(images, 64).map(str::to_string);
+    let entry =
+        |image: Option<String>, name: &str, subtitle: String, page: Page, uri: &str| Entry {
+            image,
+            name: name.to_string(),
+            subtitle,
+            page,
+            uri: uri.to_string(),
+            round: matches!(slot.source, Source::Artist(_)),
+            liked: false,
+            owned: slot.owned(app),
+            playlist_index: slot.playlist_index(),
+        };
     match slot.source {
         Source::Liked => Entry {
             image: None,
@@ -125,17 +140,27 @@ fn slot_entry(app: &App, slot: Slot) -> Entry {
         Source::Playlist(index) => {
             let playlist = library_playlist(app, index);
             entry(
-                &playlist.images,
+                thumbnail(&playlist.images),
                 &playlist.name,
                 format!("Playlist • {}", playlist.owner_name()),
                 Page::Playlist(playlist.id.clone()),
                 &playlist.uri,
             )
         }
+        Source::Imported(index) => {
+            let list = &app.settings.local_playlists[index];
+            entry(
+                list.cover_url(),
+                &list.name,
+                "Imported".into(),
+                Page::ImportedPlaylist(list.id),
+                "",
+            )
+        }
         Source::Album(index) => {
             let album = &app.library.albums.items[index].album;
             entry(
-                &album.images,
+                thumbnail(&album.images),
                 &album.name,
                 format!(
                     "{} • {}",
@@ -149,7 +174,7 @@ fn slot_entry(app: &App, slot: Slot) -> Entry {
         Source::Artist(index) => {
             let artist = &app.library.artists.items[index];
             entry(
-                &artist.images,
+                thumbnail(&artist.images),
                 &artist.name,
                 "Artist".into(),
                 Page::Artist(artist.id.clone()),
@@ -159,7 +184,7 @@ fn slot_entry(app: &App, slot: Slot) -> Entry {
         Source::Show(index) => {
             let show = &app.library.shows.items[index].show;
             entry(
-                &show.images,
+                thumbnail(&show.images),
                 &show.name,
                 format!("Podcast • {}", show.publisher),
                 Page::Show(show.id.clone()),
@@ -170,6 +195,13 @@ fn slot_entry(app: &App, slot: Slot) -> Entry {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let revision_id = egui::Id::unique("sidebar-import-revision");
+    ui.data_mut(|data| {
+        if data.get_temp::<u64>(revision_id).unwrap_or_default() != app.local_playlist_revision {
+            data.insert_temp(revision_id, app.local_playlist_revision);
+            data.insert_temp(filter_id(), Filter::Playlists);
+        }
+    });
     let palette = app.palette;
     let collapsed = app.settings.sidebar_collapsed;
     let panel = if collapsed {
@@ -274,7 +306,12 @@ fn create_playlist(app: &mut App) {
 
 fn header(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let mut filter = current_filter(ui);
+    let local = app.local_mode();
+    let mut filter = if local {
+        Filter::Playlists
+    } else {
+        current_filter(ui)
+    };
     let show_search_id = egui::Id::unique("sidebar-show-search");
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
@@ -289,7 +326,9 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(2.0);
             // Creating is the one thing to make here, so the button says so
             // and does it, no menu in between.
-            if theme::soft_button(ui, &palette, Some(Icon::Plus), "Create", false)
+            if app.local_mode() {
+                super::local_library::import_button(app, ui);
+            } else if theme::soft_button(ui, &palette, Some(Icon::Plus), "Create", false)
                 .on_hover_text("Create a playlist")
                 .clicked()
             {
@@ -301,6 +340,9 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        if local {
+            return;
+        }
         for (value, label) in [
             (Filter::Playlists, "Playlists"),
             (Filter::Artists, "Artists"),
@@ -337,7 +379,12 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(4.0);
-            order_menu(app, ui, filter);
+            if local {
+                order_menu(app, ui, filter);
+            } else {
+                super::local_library::import_button(app, ui);
+                order_menu(app, ui, filter);
+            }
         });
     });
     ui.data_mut(|data| {
@@ -473,18 +520,7 @@ fn rail_header(app: &mut App, ui: &mut egui::Ui) {
         if expand.clicked() {
             app.actions.push(Action::ToggleSidebarCollapsed);
         }
-        if theme::icon_button(
-            ui,
-            Icon::Plus,
-            20.0,
-            palette.secondary,
-            palette.text,
-            "Create a playlist",
-        )
-        .clicked()
-        {
-            create_playlist(app);
-        }
+        super::local_library::import_button(app, ui);
     });
     ui.add_space(6.0);
 }
@@ -511,7 +547,8 @@ fn ordered_slots(app: &App, filter: Filter, needle: &str) -> (Vec<Slot>, usize, 
     };
     let pins = &app.settings.pinned_contexts;
     let ranks = shelf_ranks(pins, order);
-    let liked = (filter == Filter::Playlists
+    let liked = (!app.local_mode()
+        && filter == Filter::Playlists
         && (needle.is_empty() || "liked songs".contains(needle)))
     .then_some(Slot {
         source: Source::Liked,
@@ -534,7 +571,14 @@ fn ordered_slots(app: &App, filter: Filter, needle: &str) -> (Vec<Slot>, usize, 
     };
     match filter {
         Filter::Playlists => {
-            if let Some(playlists) = app.library.playlists.get() {
+            for (index, list) in app.settings.local_playlists.iter().enumerate().rev() {
+                if needle.is_empty() || list.name.to_lowercase().contains(needle) {
+                    push_slot(Source::Imported(index), "");
+                }
+            }
+            if !app.local_mode()
+                && let Some(playlists) = app.library.playlists.get()
+            {
                 for (index, playlist) in playlists.iter().enumerate() {
                     if !needle.is_empty() && !playlist.name.to_lowercase().contains(needle) {
                         continue;
@@ -613,7 +657,12 @@ fn paged_shelf<T>(
 
 fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
     let palette = app.palette;
-    let filter = current_filter(ui);
+    let local = app.local_mode();
+    let filter = if local {
+        Filter::Playlists
+    } else {
+        current_filter(ui)
+    };
     let needle = if collapsed {
         String::new()
     } else {
@@ -622,6 +671,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
     let (slots, liked_rows, pinned_rows) = ordered_slots(app, filter, &needle);
     let custom_order = custom_playlist_order(app, filter);
     let (loading, error, more_page) = match filter {
+        _ if local => (false, None, None),
         Filter::Playlists => match &app.library.playlists {
             Loadable::Loaded(_) => (false, None, None),
             Loadable::Loading | Loadable::NotLoaded => (true, None, None),
@@ -729,14 +779,19 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                 let droppable = entry.liked || entry.owned;
                 let drop_hover = drop_target == Some(index);
                 let active = entry.page == current_page;
-                let playing = context_playing
-                    && !entry.uri.is_empty()
-                    && playing_context.as_deref() == Some(entry.uri.as_str());
+                let playing = context_playing && entry_playing(entry, playing_context.as_deref());
                 let pinned = slots[index].pinned;
                 let (rect, response) = ui.allocate_exact_size(
                     vec2(ui.available_width(), row_height),
                     Sense::click_and_drag(),
                 );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("{} — {}", entry.name, entry.subtitle),
+                    )
+                });
                 // Past the drag threshold the row itself is in hand, to be
                 // pinned into place; clicks and the context menu keep their
                 // meaning. Liked Songs stays where it is.
@@ -832,7 +887,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
                             pos2(text_left, rect.top()),
                             pos2(text_right, rect.bottom()),
                         ));
-                        if compact {
+                        if compact && !matches!(entry.page, Page::ImportedPlaylist(_)) {
                             painter.text(
                                 pos2(text_left, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
@@ -1011,7 +1066,16 @@ fn list(app: &mut App, ui: &mut egui::Ui, collapsed: bool) {
 /// pinning, and the way back to the automatic order.
 fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_order: bool) {
     let palette = app.palette;
-    if !entry.uri.is_empty() {
+    if let Page::ImportedPlaylist(id) = entry.page {
+        egui::Popup::context_menu(response)
+            .frame(super::widgets::menu_frame(&palette))
+            .show(|ui| {
+                if super::widgets::menu_item(ui, &palette, Some(Icon::Play), "Play playlist") {
+                    app.actions
+                        .push(Action::PlayLocalPlaylist { id, track: None });
+                }
+            });
+    } else if !entry.uri.is_empty() {
         let owned_playlist = entry
             .owned
             .then_some(entry.playlist_index)
@@ -1122,11 +1186,16 @@ fn grid_tiles(
                 ui.scope_id().with(("library-tile", index)),
                 Sense::click(),
             );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    format!("{} — {}", entry.name, entry.subtitle),
+                )
+            });
             let hovered = response.hovered();
             let active = entry.page == *current_page;
-            let playing = context_playing
-                && !entry.uri.is_empty()
-                && playing_context == Some(entry.uri.as_str());
+            let playing = context_playing && entry_playing(entry, playing_context);
             let droppable = entry.liked || entry.owned;
             let drop_hover = dragging_song && droppable && ui.rect_contains_pointer(tile_rect);
             if ui.is_rect_visible(tile_rect) {
@@ -1179,12 +1248,29 @@ fn grid_tiles(
                     tile_rect.max,
                 ));
                 painter.text(
-                    pos2(tile_rect.left() + 2.0, cover_rect.bottom() + 14.0),
+                    pos2(
+                        tile_rect.left() + 2.0,
+                        cover_rect.bottom()
+                            + if matches!(entry.page, Page::ImportedPlaylist(_)) {
+                                8.0
+                            } else {
+                                14.0
+                            },
+                    ),
                     egui::Align2::LEFT_CENTER,
                     &entry.name,
                     theme::semibold(12.5),
                     name_color,
                 );
+                if matches!(entry.page, Page::ImportedPlaylist(_)) {
+                    painter.text(
+                        pos2(tile_rect.left() + 2.0, cover_rect.bottom() + 21.0),
+                        egui::Align2::LEFT_CENTER,
+                        "Imported",
+                        theme::regular(11.0),
+                        palette.secondary,
+                    );
+                }
                 if playing {
                     let badge = pos2(cover_rect.right() - 12.0, cover_rect.bottom() - 12.0);
                     ui.painter().circle_filled(badge, 11.0, palette.panel);

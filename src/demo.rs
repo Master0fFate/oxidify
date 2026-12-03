@@ -5,7 +5,10 @@
 //! content. Cover art comes from a public placeholder service so the artwork
 //! pipeline (download, disk cache, accent colour) is exercised too.
 
+use std::path::Path;
 use std::time::Instant;
+
+use crate::alternate::Candidate;
 
 use crate::api::models::{
     Album, Artist, ArtistRef, Context, Copyright, Device, Episode, Followers, Image, Owner,
@@ -14,8 +17,10 @@ use crate::api::models::{
     TrackCount, User,
 };
 use crate::app::{App, RemoteSnapshot};
-use crate::backend::AuthStatus;
+use crate::backend::{AuthStatus, LocalPlayback};
+use crate::local_playlists::LocalPlaylist;
 use crate::model::*;
+use crate::player::{LoadSpec, LocalState, Playback};
 
 fn image(seed: u32) -> Vec<Image> {
     vec![
@@ -237,6 +242,170 @@ fn page<T>(items: Vec<T>) -> ApiPage<T> {
         offset: 0,
         next: None,
     }
+}
+
+const LOCAL_PLAYLIST_ID: u64 = 1;
+const LOCAL_SOURCE: &str = "Simulated playback";
+
+fn local_playlist_fixture() -> (LocalPlaylist, Vec<Vec<Candidate>>) {
+    let mut playlist = LocalPlaylist::from_clipboard(
+        LOCAL_PLAYLIST_ID,
+        "Night Drive",
+        "M83 - Midnight City\nDaft Punk - Digital Love\nPhoenix - Lisztomania\nThe Lantern Hours - Exit 17 (Demo)",
+    )
+    .expect("valid demo playlist");
+    let candidate = |id: &str, title: &str, uploader: &str, ms| Candidate {
+        id: id.into(),
+        title: title.into(),
+        uploader: uploader.into(),
+        duration_ms: Some(ms),
+    };
+    let candidates = vec![
+        vec![candidate("demoTrack01", "Midnight City", "M83", 243_000)],
+        vec![
+            candidate("demoTrack02", "Digital Love", "Daft Punk - Topic", 301_000),
+            candidate(
+                "demoTrack03",
+                "Digital Love (Live Rework)",
+                "Night Window Sessions",
+                327_000,
+            ),
+        ],
+        vec![candidate("demoTrack04", "Lisztomania", "Phoenix", 242_000)],
+        vec![],
+    ];
+    for (track, ms) in playlist
+        .tracks
+        .iter_mut()
+        .zip([243_000, 301_000, 242_000, 217_000])
+    {
+        track.duration_ms = Some(ms);
+    }
+    for index in [0, 2] {
+        playlist.tracks[index].selected = candidates[index].first().cloned();
+    }
+    (playlist, candidates)
+}
+
+fn load_local_playlists(path: &Path) -> Option<Vec<LocalPlaylist>> {
+    match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data)
+            .inspect_err(|error| log::warn!("unable to read demo playlists: {error}"))
+            .ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            log::warn!("unable to read demo playlists: {error}");
+            None
+        }
+    }
+}
+
+pub fn persist_local_playlists(app: &App, path: &Path) -> std::io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer_pretty(file.as_file_mut(), &app.settings.local_playlists)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+pub fn populate_local(app: &mut App, path: Option<&Path>) {
+    app.backend.set_offline(true);
+    app.offline = true;
+    app.auth = AuthStatus::SignedOut;
+    app.user = None;
+    app.show_sign_in = false;
+    app.demo_local_mode = true;
+    app.remote = None;
+    app.local_device_id = None;
+    app.local_ready = true;
+    app.local_playback = LocalPlayback::AlternateReady {
+        source: LOCAL_SOURCE.into(),
+    };
+    app.local = LocalState {
+        connected: true,
+        volume: app.settings.volume,
+        ..LocalState::default()
+    };
+    app.settings.playback_backend = crate::settings::PlaybackBackend::Alternate;
+    app.settings.sidebar_visible = true;
+    app.settings.sidebar_collapsed = false;
+    app.history.clear();
+    app.history.push(Page::Home);
+    app.history_index = 0;
+
+    let (fixture, candidates) = local_playlist_fixture();
+    let saved = path.and_then(load_local_playlists);
+    if let Some(playlist) = saved
+        .as_ref()
+        .and_then(|lists| lists.iter().find(|list| list.id == LOCAL_PLAYLIST_ID))
+    {
+        let choices = playlist
+            .tracks
+            .iter()
+            .map(|track| {
+                fixture
+                    .tracks
+                    .iter()
+                    .position(|sample| sample.title == track.title && sample.artist == track.artist)
+                    .map_or_else(Vec::new, |index| candidates[index].clone())
+            })
+            .collect();
+        app.local_playlist_candidates.insert(playlist.id, choices);
+    } else if saved.is_none() {
+        app.local_playlist_candidates.insert(fixture.id, candidates);
+    }
+    app.settings.local_playlists = saved.unwrap_or_else(|| vec![fixture]);
+}
+
+pub(crate) fn local_interaction(app: &App) -> bool {
+    app.offline
+        && app.demo_local_mode
+        && matches!(&app.local_playback, LocalPlayback::AlternateReady { source } if source == LOCAL_SOURCE)
+}
+
+pub(crate) fn play_local(state: &LocalState, spec: LoadSpec) -> Option<LocalState> {
+    let mut tracks = spec.known_tracks.into_iter();
+    let track = match spec.offset_index {
+        Some(index) => tracks
+            .nth(index as usize)
+            .filter(|track| track.video_id.is_some())?,
+        None => tracks.find(|track| track.video_id.is_some())?,
+    };
+    let mut state = state.clone();
+    state.position_ms = spec.position_ms;
+    state.position_at = spec.play.then(Instant::now);
+    state.playback = if spec.play {
+        Playback::Playing
+    } else {
+        Playback::Paused
+    };
+    state.resolved_video_id = track.video_id.clone();
+    state.track = Some(track);
+    state.queue = tracks.filter(|track| track.video_id.is_some()).collect();
+    state.shuffle = spec.shuffle.unwrap_or(false);
+    state.repeat = spec.repeat;
+    state.source_label = Some(LOCAL_SOURCE.into());
+    Some(state)
+}
+
+pub(crate) fn toggle_local(state: &LocalState) -> Option<LocalState> {
+    if !state.is_active() {
+        return None;
+    }
+    let mut next = state.clone();
+    next.position_ms = state.position_now();
+    if state.playback == Playback::Playing {
+        next.playback = Playback::Paused;
+        next.position_at = None;
+    } else {
+        next.playback = Playback::Playing;
+        next.position_at = Some(Instant::now());
+    }
+    Some(next)
 }
 
 pub fn populate(app: &mut App) {
@@ -721,7 +890,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
     // Whatever the settings on this machine say, a shot is of the big
     // window unless the mini player is asked for.
     app.settings.winamp_window = false;
-    if let Some(page) = page.and_then(Page::decode) {
+    if page == Some("sign-in") {
+        app.auth = AuthStatus::SignedOut;
+        app.user = None;
+        app.show_sign_in = true;
+        app.settings.web_client_id = None;
+    } else if let Some(page) = page.and_then(Page::decode) {
         app.open(page);
     }
     for surface in show.unwrap_or("").split(',').map(str::trim) {
@@ -749,6 +923,70 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             "update" => app.show_demo_update(crate::app::UpdateStatus::Available),
             "update-downloading" => app.show_demo_update(crate::app::UpdateStatus::Downloading),
             "update-ready" => app.show_demo_update(crate::app::UpdateStatus::Ready),
+            "spotify-playlist-picker" if page != Some("sign-in") => {
+                app.actions.push(Action::OpenSpotifyPlaylistPicker);
+            }
+            "spotify-import-sign-in" if page == Some("sign-in") => {
+                app.actions.push(Action::OpenSpotifyPlaylistPicker);
+            }
+            "local-playlists"
+            | "local-playlists-review"
+            | "local-playlists-edit"
+            | "local-playlists-matching"
+            | "local-library"
+                if page == Some("sign-in") =>
+            {
+                let mut playlist = crate::local_playlists::LocalPlaylist::from_clipboard(
+                    1,
+                    "Road trip",
+                    "Daft Punk - One More Time\nDaft Punk - Digital Love\nPhoenix - Lisztomania\nDaft Punk - Aerodynamic",
+                )
+                .expect("valid demo playlist");
+                let candidate =
+                    |id: &str, title: &str, uploader: &str, ms: u32| crate::alternate::Candidate {
+                        id: id.into(),
+                        title: title.into(),
+                        uploader: uploader.into(),
+                        duration_ms: Some(ms),
+                    };
+                playlist.tracks[0].selected = Some(candidate(
+                    "FGBhQbmPwH8",
+                    "Daft Punk - One More Time (Official Audio)",
+                    "Daft Punk",
+                    320_000,
+                ));
+                app.settings.local_playlists.push(playlist);
+                app.local_playlist_selected = Some(1);
+                if surface == "local-library" {
+                    app.demo_local_mode = true;
+                }
+                if surface == "local-playlists-matching" {
+                    app.local_playlist_matching.insert(1);
+                    app.local_playlist_progress = Some((1, 4));
+                }
+                app.local_playlist_candidates.insert(
+                    1,
+                    vec![
+                        vec![candidate(
+                            "FGBhQbmPwH8",
+                            "Daft Punk - One More Time (Official Audio)",
+                            "Daft Punk",
+                            320_000,
+                        )],
+                        vec![
+                            candidate(
+                                "dDDCeyJRB9c",
+                                "Daft Punk - Digital Love (Live)",
+                                "Daft Punk",
+                                301_000,
+                            ),
+                            candidate("5q0tMWAlign4", "Digital Love", "Daft Punk - Topic", 301_000),
+                        ],
+                        vec![],
+                        vec![],
+                    ],
+                );
+            }
             "create" => {
                 app.dialog = Some(Dialog::CreatePlaylist {
                     name: "Autumn drives".into(),
@@ -762,6 +1000,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             }
             "focus" => app.settings.sidebar_visible = false,
             "login" => {
+                app.show_sign_in = true;
                 app.auth = AuthStatus::WaitingForBrowser {
                     url: "https://accounts.spotify.com/authorize?demo=1".into(),
                 };
@@ -869,12 +1108,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     }
                 }
             }
-            // A Spotify app of one's own, in use.
-            "faster" => {
-                let id = "8f2c1d0e4a6b4c3d9e7f5a1b2c3d4e5f".to_string();
-                app.settings.web_client_id = Some(id.clone());
-                app.web_app = Some(id);
-            }
             _ => {}
         }
     }
@@ -955,18 +1188,6 @@ mod tests {
             }
             assert_eq!(app.page(), &page);
         }
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("personal-web-app-help"), true));
-        app.open(Page::Settings);
-        for _ in 0..3 {
-            frame(&ctx, &mut app);
-        }
-        app.settings.web_client_id = Some("personal-demo-app".into());
-        app.web_app = None;
-        app.personal_web_authorizing = true;
-        frame(&ctx, &mut app);
-        app.personal_web_authorizing = false;
-        app.web_app = app.settings.web_client_id.clone();
-        frame(&ctx, &mut app);
         app.settings.sidebar_visible = false;
         frame(&ctx, &mut app);
         app.settings.sidebar_visible = true;
@@ -1032,16 +1253,56 @@ mod tests {
             frame(&ctx, &mut app);
         }
         assert!(!app.palette.dark);
+        app.auth = AuthStatus::SignedOut;
+        app.user = None;
+        app.settings.web_client_id = None;
+        frame(&ctx, &mut app);
+        crate::ui::local_playlists::open_paste(&ctx);
+        frame(&ctx, &mut app);
+        app.actions.push(Action::ImportLocalPlaylist {
+            name: "Road trip".into(),
+            text: "Daft Punk - One More Time\nPhoenix - Lisztomania".into(),
+            replace: None,
+        });
+        frame(&ctx, &mut app);
+        assert_eq!(app.settings.local_playlists[0].tracks.len(), 2);
+        app.settings.playback_backend = crate::settings::PlaybackBackend::Alternate;
+        app.local_playback = crate::backend::LocalPlayback::AlternateReady {
+            source: "demo".into(),
+        };
+        app.actions.push(Action::PlayLocalPlaylist {
+            id: app.settings.local_playlists[0].id,
+            track: None,
+        });
+        frame(&ctx, &mut app);
+        assert!(app.optimistic_playing());
+        assert!(
+            app.pending_play_keys()
+                .iter()
+                .any(|uri| uri.starts_with("oxidify:local:"))
+        );
+        frame_events(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         app.auth = AuthStatus::WaitingForBrowser {
             url: "https://accounts.spotify.com/authorize?demo=1".into(),
         };
-        app.user = None;
         frame(&ctx, &mut app);
         #[cfg(feature = "demo")]
         for fixture in ["update", "update-downloading", "update-ready"] {
             apply_flags(&mut app, None, Some(fixture));
             frame(&ctx, &mut app);
         }
+        crate::ui::login::show_setup_help(&ctx);
+        frame(&ctx, &mut app);
         app.backend.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }

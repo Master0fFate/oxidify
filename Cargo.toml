@@ -1,6 +1,6 @@
 [package]
 name = "oxidify"
-version = "0.8.5"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -37,6 +37,7 @@ directories = "6"
 # not needed for a 2D music client.
 eframe = { version = "0.38", default-features = false, features = ["glow", "clipboard", "default_fonts", "links", "wayland", "x11", "persistence"] }
 egui = "0.38"
+rfd = "0.18"
 egui_extras = { version = "0.38", features = ["image", "svg"] }
 # Reading what a system font covers, so the app can borrow a face for a script
 # Inter cannot draw. skrifa is the parser epaint already rasterizes with, and

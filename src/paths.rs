@@ -154,6 +154,10 @@ impl AppDirs {
         self.config.join("skins")
     }
 
+    pub fn playlist_covers_dir(&self) -> PathBuf {
+        self.config.join("playlist-covers")
+    }
+
     pub fn session_file(&self) -> PathBuf {
         self.state.join("session.json")
     }

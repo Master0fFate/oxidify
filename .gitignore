@@ -12,4 +12,7 @@ docs/.bundle/
 # Official yt-dlp binaries, fetched by third_party/yt-dlp/vendor.*
 /third_party/yt-dlp/bin/
 .claude/
+/.fate/
+/.latentcontext/
+__pycache__/
 .sync-memo.md

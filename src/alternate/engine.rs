@@ -94,6 +94,7 @@ struct PendingPlay {
     pcm: Option<PcmSource>,
     decode: Option<DecodeHandle>,
     label: String,
+    resolved_video_id: Option<String>,
     start_ms: u32,
     reattach: bool,
     paused: bool,
@@ -855,11 +856,12 @@ impl Engine {
                 if !self.job_accepts(token, &uri) {
                     return;
                 }
-                self.cache_match(uri, video_id);
+                self.cache_match(uri, video_id.clone());
                 let start = self.session.position_now();
                 match self.output.play_bytes(bytes, start) {
                     Ok(info) => {
                         self.miss_skips = 0;
+                        self.session.set_resolved_video(video_id);
                         self.session.set_playing(Some(label));
                         if let Some(ms) = info.duration_ms {
                             self.session.set_current_duration(ms);
@@ -1073,7 +1075,7 @@ impl Engine {
     }
 
     fn play_ready(&mut self, ready: Prefetched, paused: bool) {
-        self.cache_match(ready.uri, ready.video_id);
+        self.cache_match(ready.uri, ready.video_id.clone());
         self.outgoing = self.active_buffer.replace(ready.buffer.clone());
         let outgoing_hint = self.active_hint.replace(ready.hint.clone());
         let start_ms = self.session.position_now();
@@ -1083,6 +1085,7 @@ impl Engine {
                     pcm: Some(pcm),
                     decode: Some(decode),
                     label: ready.label,
+                    resolved_video_id: Some(ready.video_id),
                     start_ms,
                     reattach: false,
                     paused,
@@ -1248,6 +1251,9 @@ impl Engine {
                 if let Some(previous) = self.outgoing.take() {
                     previous.cancel();
                 }
+                if let Some(id) = pending.resolved_video_id {
+                    self.session.set_resolved_video(id);
+                }
                 self.session.set_playing(Some(pending.label));
                 if pending.paused {
                     self.output.pause();
@@ -1411,6 +1417,7 @@ impl Engine {
             pcm: Some(pcm),
             decode: Some(decode),
             label: self.session.source_label().unwrap_or_default().to_string(),
+            resolved_video_id: None,
             start_ms: 0,
             reattach: false,
             paused: false,
@@ -1481,6 +1488,7 @@ impl Engine {
             pcm: Some(pcm),
             decode: Some(decode),
             label: String::new(),
+            resolved_video_id: None,
             start_ms: pos,
             reattach: true,
             paused: false,
@@ -1561,32 +1569,39 @@ async fn resolve_and_stream(
         artists: track.artists.clone(),
         duration_ms: (track.duration_ms > 0).then_some(track.duration_ms),
     };
-    let video_id = if let Some(id) = cached_id {
-        id
-    } else {
-        match lookup.search(&query, config.min_score).await {
-            Ok(candidates) => match rank_candidates(&query, &candidates, config.min_score) {
-                Some(ranked) => ranked.candidate.id,
-                None => {
-                    send(Job::MatchFailed {
+    let chosen = track
+        .video_id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .or(cached_id);
+    let mut resolved = None;
+    if let Some(id) = chosen.clone() {
+        match lookup.streams(&id).await {
+            Ok(value) => resolved = Some((id, value)),
+            Err(error) => {
+                lookup.forget(&query, &id);
+                log::info!("recording {id} stopped streaming: {error}; searching again");
+            }
+        }
+    }
+    let (video_id, resolved) = match resolved {
+        Some(value) => value,
+        None => {
+            let Some(video_id) = search_video_id(config, lookup, &query, track, token, tx).await
+            else {
+                return;
+            };
+            match lookup.streams(&video_id).await {
+                Ok(value) => (video_id, value),
+                Err(error) => {
+                    lookup.forget(&query, &video_id);
+                    send(Job::TransportFailed {
                         token,
                         uri: track.uri.clone(),
-                        error: format!(
-                            "No confident match for {} — {}",
-                            track.title,
-                            track.artist_names()
-                        ),
+                        error,
                     });
                     return;
                 }
-            },
-            Err(error) => {
-                send(Job::TransportFailed {
-                    token,
-                    uri: track.uri.clone(),
-                    error,
-                });
-                return;
             }
         }
     };
@@ -1596,22 +1611,10 @@ async fn resolve_and_stream(
             uri: track.uri.clone(),
             bytes,
             label: "test match · not Spotify audio".into(),
-            video_id,
+            video_id: video_id.clone(),
         });
         return;
     }
-    let resolved = match lookup.streams(&video_id).await {
-        Ok(value) => value,
-        Err(error) => {
-            lookup.forget(&query, &video_id);
-            send(Job::TransportFailed {
-                token,
-                uri: track.uri.clone(),
-                error,
-            });
-            return;
-        }
-    };
     let Some(stream) = select_audio_stream(&resolved.streams) else {
         lookup.forget(&query, &video_id);
         send(Job::MatchFailed {
@@ -1688,6 +1691,36 @@ async fn resolve_and_stream(
                 uri: track.uri.clone(),
                 error,
             });
+        }
+    }
+}
+
+async fn search_video_id(
+    config: &AlternateConfig,
+    lookup: &dyn MediaLookup,
+    query: &TrackQuery,
+    track: &LocalTrack,
+    token: u64,
+    tx: &mpsc::UnboundedSender<Internal>,
+) -> Option<String> {
+    let uri = track.uri.clone();
+    let title = track.title.clone();
+    let artists = track.artist_names();
+    match lookup.search(query, config.min_score).await {
+        Ok(candidates) => match rank_candidates(query, &candidates, config.min_score) {
+            Some(ranked) => Some(ranked.candidate.id),
+            None => {
+                let _ = tx.send(Internal::Job(Job::MatchFailed {
+                    token,
+                    uri,
+                    error: format!("No confident match for {title} — {artists}"),
+                }));
+                None
+            }
+        },
+        Err(error) => {
+            let _ = tx.send(Internal::Job(Job::TransportFailed { token, uri, error }));
+            None
         }
     }
 }
@@ -2021,6 +2054,105 @@ mod tests {
             self.streams.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Err("no streams".into()) })
         }
+    }
+
+    struct ChosenVideoLookup {
+        searches: Arc<AtomicUsize>,
+        stream_ids: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl MediaLookup for ChosenVideoLookup {
+        fn search(
+            &self,
+            _query: &TrackQuery,
+            _min_score: f32,
+        ) -> super::super::provider::LookupFuture<
+            Result<Vec<super::super::matching::Candidate>, String>,
+        > {
+            self.searches.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err("search should not run for a chosen video".into()) })
+        }
+
+        fn streams(
+            &self,
+            id: &str,
+        ) -> super::super::provider::LookupFuture<
+            Result<super::super::provider::StreamLookup, String>,
+        > {
+            self.stream_ids
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(id.to_string());
+
+            let chosen = id == "chosen-video";
+            Box::pin(async move {
+                chosen
+                    .then(|| super::super::provider::StreamLookup {
+                        streams: vec![super::super::streams::AudioStream {
+                            url: "https://example.invalid/a.m4a".into(),
+                            mime: Some("audio/mp4".into()),
+                            codec: Some("mp4a.40.2".into()),
+                            format: Some("m4a".into()),
+                            ..Default::default()
+                        }],
+                        provider: super::super::provider::ProviderKind::NativeYoutube,
+                    })
+                    .ok_or_else(|| "wrong video".to_string())
+            })
+        }
+
+        fn canned_audio(&self) -> Option<Vec<u8>> {
+            Some(vec![1, 2, 3])
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chosen_video_plays_without_searching() {
+        let searches = Arc::new(AtomicUsize::new(0));
+        let stream_ids: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plays = Arc::new(AtomicUsize::new(0));
+        let output = RecordingOutput {
+            plays: Arc::clone(&plays),
+            resumes: Arc::new(AtomicUsize::new(0)),
+            pauses: Arc::new(AtomicUsize::new(0)),
+        };
+        let lookup = Arc::new(ChosenVideoLookup {
+            searches: Arc::clone(&searches),
+            stream_ids: Arc::clone(&stream_ids),
+        });
+        let handle = spawn_inner(
+            test_config(),
+            Arc::new(ApiClient::new(
+                reqwest::Client::new(),
+                Arc::new(crate::api::NetActivity::default()),
+                20,
+                50,
+                crate::api::ApiSource::Shared,
+            )),
+            reqwest::Client::new(),
+            Arc::new(|_| {}),
+            Box::new(output),
+            lookup,
+        );
+        handle.test_load(
+            vec![LocalTrack {
+                video_id: Some("chosen-video".into()),
+                ..track("a")
+            }],
+            true,
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(plays.load(Ordering::SeqCst), 1);
+        assert_eq!(searches.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            stream_ids
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_slice(),
+            ["chosen-video".to_string()]
+        );
+        handle.shutdown().await;
     }
 
     struct StreamsErrLookup {

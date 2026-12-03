@@ -16,6 +16,8 @@ pub mod home;
 pub mod jump;
 mod keys;
 pub mod library;
+mod local_library;
+pub mod local_playlists;
 pub mod login;
 mod lyrics;
 pub mod now_playing;
@@ -44,7 +46,6 @@ use egui::{Align2, Color32, CornerRadius, Frame, Margin, Rect, Stroke, vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
-use crate::backend::AuthStatus;
 use crate::model::{Action, Page, ToastKind};
 use crate::theme::{self, Icon};
 
@@ -95,10 +96,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
-    let signed_in = app.is_connected() && app.user.is_some();
-    let connecting = matches!(app.auth, AuthStatus::Connecting | AuthStatus::Starting)
-        || (app.is_connected() && app.user.is_none());
-    if !signed_in {
+    local_playlists::show(app, ctx);
+    if app.sign_in_visible() {
+        let connecting = matches!(
+            app.auth,
+            crate::backend::AuthStatus::Connecting | crate::backend::AuthStatus::Starting
+        ) || (app.is_connected() && app.user.is_none());
         login::show(app, ui, connecting);
         toasts(app, ctx, 20.0);
         return;
@@ -167,6 +170,13 @@ fn page_tint(app: &mut App) -> Option<Color32> {
             .and_then(|page| page.playlist.get())
             .and_then(|playlist| pick_image(&playlist.images, 300))
             .map(str::to_string),
+        Page::ImportedPlaylist(id) => app
+            .settings
+            .local_playlists
+            .iter()
+            .find(|playlist| playlist.id == *id)
+            .and_then(crate::local_playlists::LocalPlaylist::cover_url)
+            .filter(|url| url.starts_with("https://")),
         Page::Album(id) => app
             .album_pages
             .get(id)
@@ -233,7 +243,8 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let page = app.page().clone();
             // Home's filter chips stay put while the shelves scroll under
             // them, as the official client's do.
-            if page == Page::Home {
+            let local = app.local_mode();
+            if page == Page::Home && !local {
                 home::filter_row(app, ui);
             }
             let scroll = egui::ScrollArea::vertical()
@@ -250,7 +261,24 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             match page {
+                                Page::Home if local => local_library::home(app, ui),
+                                Page::Search if local => local_library::search(app, ui),
+                                Page::ImportedPlaylist(id) => local_playlists::detail(app, ui, id),
                                 Page::Home => home::show(app, ui),
+                                Page::TopSongs
+                                | Page::LikedSongs
+                                | Page::Albums
+                                | Page::Artists
+                                | Page::Podcasts
+                                | Page::Episodes
+                                | Page::Playlist(_)
+                                | Page::Album(_)
+                                | Page::Artist(_)
+                                | Page::Show(_)
+                                    if local =>
+                                {
+                                    local_library::unavailable(app, ui)
+                                }
                                 Page::TopSongs => collection::top_songs(app, ui),
                                 Page::Search => search::show(app, ui),
                                 Page::LikedSongs => collection::liked(app, ui),

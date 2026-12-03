@@ -94,6 +94,7 @@ pub enum Operation {
     PlaylistCreation,
     PlaylistSearch,
     Catalog,
+    ArtistTopTracks,
     PlaylistMetadata(PlaylistAccess),
     PlaylistItems(PlaylistAccess),
     PlaylistMutation(PlaylistAccess),
@@ -105,9 +106,11 @@ pub enum Operation {
 fn plan(operation: Operation, personal_ready: bool) -> ApiSource {
     use Operation::*;
     match operation {
-        CanonicalAccount | PlaylistLibrary | PlaylistSearch | UnsupportedDevelopmentMode => {
-            ApiSource::Shared
-        }
+        CanonicalAccount
+        | PlaylistLibrary
+        | PlaylistSearch
+        | ArtistTopTracks
+        | UnsupportedDevelopmentMode => ApiSource::Shared,
         PlaylistMetadata(PlaylistAccess::External | PlaylistAccess::Unknown)
         | PlaylistItems(PlaylistAccess::External | PlaylistAccess::Unknown)
         | PlaylistMutation(PlaylistAccess::External | PlaylistAccess::Unknown) => ApiSource::Shared,
@@ -379,8 +382,17 @@ impl ApiGateway {
         matches!(self.state(ApiSource::Personal), SessionState::Ready { .. })
     }
 
+    pub fn shared_ready(&self) -> bool {
+        matches!(self.state(ApiSource::Shared), SessionState::Ready { .. })
+    }
+
     pub fn source_for(&self, operation: Operation) -> ApiSource {
-        plan(operation, self.personal_ready())
+        let personal_ready = self.personal_ready();
+        if personal_ready && self.state(ApiSource::Shared) == SessionState::Unavailable {
+            ApiSource::Personal
+        } else {
+            plan(operation, personal_ready)
+        }
     }
 
     pub fn client_for(&self, operation: Operation) -> Result<Arc<ApiClient>, ApiError> {
@@ -394,6 +406,23 @@ impl ApiGateway {
         let client = self.verification_client(source);
         if !matches!(session.state(), SessionState::Ready { .. }) || !client.is_current() {
             return Err(ApiError::NotSignedIn);
+        }
+        if source == ApiSource::Personal {
+            let unavailable = match operation {
+                Operation::UnsupportedDevelopmentMode => {
+                    Some("Spotify doesn't provide this feature to personal apps.")
+                }
+                Operation::PlaylistItems(PlaylistAccess::External) => Some(
+                    "Spotify only lets personal apps read tracks in playlists you own or collaborate on.",
+                ),
+                _ => None,
+            };
+            if let Some(message) = unavailable {
+                return Err(ApiError::Status {
+                    status: 403,
+                    message: message.into(),
+                });
+            }
         }
         log::debug!("Spotify route operation={operation:?} source={source}");
         Ok(client)
@@ -554,6 +583,27 @@ mod tests {
             .install(ApiSource::Personal, AccountId::new("same"))
             .unwrap();
         gateway.clear(ApiSource::Shared);
+        for operation in [
+            Operation::CanonicalAccount,
+            Operation::PlaylistLibrary,
+            Operation::PlaylistSearch,
+            Operation::Playback,
+        ] {
+            assert_eq!(gateway.source_for(operation), ApiSource::Personal);
+            assert!(gateway.client_for(operation).is_ok());
+        }
+        for operation in [
+            Operation::UnsupportedDevelopmentMode,
+            Operation::PlaylistItems(PlaylistAccess::External),
+        ] {
+            assert_eq!(
+                gateway
+                    .client_for(operation)
+                    .err()
+                    .and_then(|error| error.status()),
+                Some(403)
+            );
+        }
         gateway.begin_verification(
             ApiSource::Shared,
             provider("other-shared", ApiSource::Shared),

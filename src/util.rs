@@ -170,6 +170,13 @@ fn canonical_context(uri: &str) -> String {
     }
 }
 
+pub(crate) fn valid_youtube_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 pub fn open_spotify_url(uri: &str) -> Option<String> {
     let kind = uri_kind(uri)?;
     let id = uri_id(uri)?;

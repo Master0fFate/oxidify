@@ -6,8 +6,7 @@
 Spotify library, written in Rust with [egui](https://github.com/emilk/egui),
 playing music through [librespot](https://github.com/librespot-org/librespot).
 It runs on Linux, macOS, and Windows, starts in well under a second, and
-stays small while it runs. There is no browser engine anywhere in the
-process.
+draws its interface natively with egui.
 
 Oxidify is derived from
 [Fastpotify](https://github.com/crmne/fastpotify) and keeps its familiar
@@ -22,18 +21,19 @@ getting started, everyday use, and how it connects to Spotify.
 
 ## What it does
 
-- **Plays music on this computer.** Oxidify is a Spotify Connect device by
-  default. Pick it from your phone, or press play here. Gapless, up to 320
-  kbps, with optional volume normalisation and an on-disk audio cache.
+- **Plays music on this computer.** With confirmed Premium, Oxidify can
+  act as a Spotify Connect device. Pick it from your phone, or press play
+  here. Gapless, up to 320 kbps, with optional volume normalisation and an
+  on-disk audio cache.
   Sample-rate conversion stays continuous across packets when the output
   cannot use Spotify's native 44.1 kHz rate. An
   **alternate local audio** mode keeps Spotify metadata and plays a
   third-party match instead; that is not Spotify audio and not Spotify
   Connect.
-- **Plays without Premium.** Free and unconfirmed accounts are routed to
-  alternate local audio instead of attempting Spotify playback; Premium
-  users can select it too. See [Alternate local audio](#alternate-local-audio)
-  for exactly what that does and does not promise.
+- **Alternate local audio.** Spotify Free listeners can import playlists
+  without connecting a Spotify developer app and play recordings from
+  alternate sources. Premium users can select this mode too.
+  [Get started with Spotify Free](#use-oxidify-with-spotify-free).
 - **Controls every other device.** Move playback to a speaker, a phone, or
   another computer from the device picker, and keep controlling it: play,
   pause, skip, seek, shuffle, repeat, volume. Devices that refuse remote volume
@@ -160,9 +160,11 @@ getting started, everyday use, and how it connects to Spotify.
   a launcher, or a hotkey.
 - **Discord status.** Settings → Show on Discord puts the song playing on
   this computer on your Discord profile as Listening to Oxidify, with its
-  cover, artists, and a progress bar; the cover opens the song on Spotify
-  and the logo badge opens this repository. It talks only to the Discord app
-  running on the same machine and is off until you turn it on.
+  artwork, artists, and timing when known. Alternate audio still links to the
+  YouTube Music recording. Oxidify crops YouTube thumbnails to squares in
+  the app. Discord uses the original public YouTube thumbnail when no
+  Spotify cover is available, or the Oxidify logo if Discord rejects it.
+  Status sharing is off until you turn it on.
 
 ## Install
 
@@ -184,7 +186,8 @@ sudo pacman -S --needed alsa-lib libpulse libxkbcommon wayland
 and on Debian or Ubuntu:
 
 ```bash
-sudo apt install libasound2-dev libpulse-dev libxkbcommon-dev libwayland-dev
+sudo apt install libasound2-dev libpulse-dev libxkbcommon-dev libwayland-dev \
+  libgl1-mesa-dev
 ```
 
 With [Nix](https://nixos.org), `nix develop` provides all of it, along with
@@ -205,57 +208,68 @@ Coming from Fastpotify? The first run imports your settings, sign-ins,
 skins, and playback credentials from Fastpotify's directories, once, and
 never writes back to them.
 
+## Use Oxidify with Spotify Free
+
+You don’t need Spotify Premium or a developer app to import and play local
+playlists in Oxidify. Pick either option from the opening screen or from
+**Your Library → Import**:
+
+- **Paste track list:** In the Spotify desktop app, select the songs in
+  a playlist and copy them. Paste the track links into Oxidify. Paste
+  individual track links, not the playlist link.
+- **From a Spotify data export:** Request your [Spotify account
+  data](https://www.spotify.com/account/privacy/). When it arrives,
+  open a Playlist JSON file from the download, copy its contents, then
+  choose **Paste playlist data** in Oxidify.
+
+Your playlists appear under **Your Library**, marked **Imported**. Choose
+**Play** to listen through alternate local audio (not Spotify streaming),
+and open **Recordings** to check or fix a match. The playlist stays on
+this device and opens without signing in.
+
+If you already have access to an authorized Spotify developer app, the
+**From Spotify** option can import playlists directly and include their
+playlist cover when Spotify provides it. You can set your own cover
+with the pencil on any imported playlist.
+[Using local playlists](docs/_guide/using-oxidify.md#local-playlists).
+
 ## Sign in
 
-Press **Sign in with Spotify**. Your browser opens Spotify's own consent
-page (Authorization Code with PKCE); Oxidify never sees your password.
-When Spotify redirects back to the app, your library, search, and control
-of other devices work immediately. If the browser does not open, the waiting
-screen can open the sign-in page again or copy its link for manual use. The
-refresh token is stored in the platform's state directory
-(`~/.local/state/oxidify` on Linux), so the browser is needed once per machine.
+Choose **Connect Spotify** from the account control in the top bar, then
+**?** for help connecting a Spotify developer app. The owner of that
+developer app needs Premium. If Spotify rejects your old sign-in, you can
+still [use Oxidify without connecting your account](#use-oxidify-with-spotify-free).
 
-Playing music **on this computer** through Spotify Connect is one more
-one-time browser approval. Spotify treats streaming as a separate grant for
-its own client identity, which is what librespot plays with. Take it from
-the device menu ("Play here, set up once") or Settings; it needs Spotify
-Premium, and librespot stores a reusable credential so it also never asks
-again. Browsing and remote control work on any account without this step.
+1. Choose **Open Spotify dashboard**, then **Create app**. Give the app
+   a name and a short description.
+2. Use **Copy address** in Oxidify and paste it into Spotify's
+   **Redirect URIs** field. The address is `http://127.0.0.1:8989/login`.
+   Click **Add**, select **Web API**, and save.
+3. Paste Spotify's **Client ID** into the **Spotify Client ID** field on
+   the sign-in screen and choose **Sign in with Spotify**. Keep the Client
+   Secret private.
+4. Approve access in your browser and return to Oxidify. If the browser
+   stays closed, use **Open sign-in page** or **Copy link** in Oxidify.
 
-The Web API always keeps shared catalog coverage. You can also register a
-personal Spotify Development Mode app and paste its Client ID in Settings →
-Account; supported requests use its separate quota while complete playlist
-views, playlist-bearing search, external playlists, and unavailable operations
-continue through the shared app.
+Oxidify keeps your sign-in on this computer so it can reopen your library
+after a restart. A working shared sign-in from an older version can keep
+working while Spotify accepts it. To switch apps, open **Settings** →
+**Account** and choose **Sign out**, then enter the new Client ID on the
+sign-in screen. [Spotify app setup and troubleshooting](docs/_guide/make-it-even-faster.md).
 
-### Personal Web API app (optional)
-
-Settings → Account → **Show me how** opens an in-app setup tutorial.
-Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard)
-(app owners need Premium), select **Web API**, and register this exact
-**Redirect URI** in the app's Settings:
-
-```text
-http://127.0.0.1:8989/login
-```
-
-Save the dashboard settings, paste the **Client ID** (not the Client Secret)
-into Oxidify, then click **Authorize** using the same Spotify account.
-Settings shows **Authorizing…** during approval and verification, then
-**Authorized** with a separate **Remove** control once verified.
-Settings also has a **Copy URI** button. If Spotify says
-`redirect_uri: Not matching configuration`, check the app matching that Client
-ID: use `127.0.0.1`, not `localhost`, keep `/login`, omit any trailing slash,
-and save before retrying. Oxidify cannot register the URI on your behalf.
-See the [full setup guide](docs/_guide/make-it-even-faster.md).
+Playing here through Spotify Connect takes a separate browser approval
+and requires a confirmed Premium account. Open the device menu and choose
+**Play here, set up once**, or use Settings. Oxidify saves that approval
+for later sessions.
 
 ## Alternate local audio
 
 For a Free account, or until Spotify confirms Premium, Oxidify selects
 **Alternate local audio** instead of attempting Spotify playback. Premium
-users can also select it under Settings → Playback on this computer. This
-mode still talks to the Spotify Web API for library, search, and metadata,
-then searches native YouTube and, if you configured one, a Piped-compatible
+users can also select it under Settings → Playback on this computer. With a
+connected Spotify account, the mode still uses the Web API for library,
+search, and metadata. With a local playlist it can run without a Spotify
+sign-in. It searches YouTube and, if you configured one, a Piped-compatible
 endpoint in parallel. All results use the same title, artist, duration, and
 mismatch score; the higher-scoring source wins. A match at 90% or above ends
 the race early and cancels slower providers.

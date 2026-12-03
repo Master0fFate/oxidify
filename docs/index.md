@@ -6,7 +6,7 @@ permalink: /
 hero:
   name: Oxidify
   text: Your library, native and fast
-  tagline: A lightweight player for your Spotify library with local playback, alternate audio for accounts without Premium, and Spotify Connect controls for Linux, macOS, and Windows.
+  tagline: A lightweight player for your Spotify library with local playback, alternate local audio, and Spotify Connect controls for Linux, macOS, and Windows.
   actions:
     - theme: brand
       text: Download
@@ -26,13 +26,13 @@ hero:
 features:
   - icon: ⚡
     title: Lightweight
-    details: A native binary with no embedded browser engine. It starts in well under a second and uses little memory while it runs.
+    details: A native binary that starts in well under a second and uses little memory while it runs.
   - icon: 🔊
     title: Spotify Connect
     details: Play locally, gapless and at up to 320 kbps, or control playback on a speaker, phone, or TV from the same window.
   - icon: 🎧
-    title: Plays without Premium
-    details: "Free and unconfirmed accounts use alternate local playback: third-party matches played locally, labelled by their real source, under your responsibility."
+    title: Alternate local audio
+    details: "Free listeners can play imported playlists without connecting a Spotify account. Oxidify labels the source. You are responsible for following your account and provider terms."
   - icon: 📚
     title: Library and search
     details: Browse playlists, Liked Songs, albums, artists, and podcasts. Search the catalogue and edit playlists you own.

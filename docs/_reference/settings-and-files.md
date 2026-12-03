@@ -12,8 +12,8 @@ Oxidify follows each platform's conventions. On Linux:
 | --- | --- | --- |
 | Settings | `~/.config/oxidify/settings.json` | Yes, you lose preferences |
 | Winamp skins | `~/.config/oxidify/skins/` | Yes, you add them again |
-| Shared Web API sign-in | `~/.local/state/oxidify/shared_web_api_token.json` | Yes, you sign in again |
-| Personal Web API sign-in | `~/.local/state/oxidify/personal_web_api_token.json` | Yes, personal acceleration is removed |
+| Saved shared sign-in from an older version | `~/.local/state/oxidify/shared_web_api_token.json` | Yes, you may need to sign in with your own app |
+| Personal Web API sign-in | `~/.local/state/oxidify/personal_web_api_token.json` | Yes, you may need to sign in again |
 | Playback credential | `~/.local/state/oxidify/credentials/` | Yes, you approve playback again |
 | Last playback volume | `~/.local/state/oxidify/volume/` | Yes |
 | Proxy password | `~/.local/state/oxidify/credentials/proxy-password` | Yes, you type it again |
@@ -103,7 +103,8 @@ is copied to `settings.json.bad` next to it first. Its main fields are:
 | `keep_playing_in_background` | `true` | Close to tray |
 | `check_for_updates` | `true` | Ask GitHub once a day for a newer release |
 | `discord_presence` | `false` | Show the song playing on this computer as your Discord status |
-| `web_client_id` | none | Optional personal Spotify app id used alongside shared coverage |
+| `web_client_id` | none | Client ID for your Spotify app, saved for future sign-ins |
+| `local_playlists` | empty | Playlist names, tracks, Spotify source IDs, and selected YouTube Music matches saved on this device |
 | `playback_backend` | `spotify` | `spotify` (Connect / librespot) or `alternate` |
 | `piped_api_base` | empty | Optional Piped-compatible YouTube fallback |
 | `ytdlp_path` | empty | A user yt-dlp, used only if strictly newer than the official pin |

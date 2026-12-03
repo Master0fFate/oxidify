@@ -26,7 +26,7 @@ pub struct Hero<'a> {
     pub round: bool,
 }
 
-pub fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
+pub fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) -> egui::Rect {
     let palette = app.palette;
     ui.add_space(12.0);
     let cover_size = if ui.available_width() > 720.0 {
@@ -34,7 +34,7 @@ pub fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
     } else {
         160.0
     };
-    ui.horizontal(|ui| {
+    let cover = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         let (rect, response) = ui.allocate_exact_size(
             Vec2::splat(cover_size),
@@ -142,8 +142,10 @@ pub fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 }
             });
         });
+        rect
     });
     ui.add_space(20.0);
+    cover.inner
 }
 
 pub struct Actions<'a> {

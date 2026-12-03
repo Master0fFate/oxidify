@@ -21,25 +21,52 @@ pub struct Presence {
     artists: String,
     album: String,
     cover: Option<String>,
-    link: Option<String>,
+    link: Option<(&'static str, String)>,
     started_ms: i64,
-    ends_ms: i64,
+    duration_ms: u32,
 }
 
 impl Presence {
-    pub fn from_now_playing(now: &NowPlaying) -> Self {
+    pub fn from_now_playing(now: &NowPlaying, resolved_video_id: Option<&str>) -> Self {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as i64);
         let started_ms = now_ms - i64::from(now.position_ms);
+        let video = resolved_video_id.and_then(crate::local_playlists::youtube_music_url);
+        let cover = now
+            .art_url
+            .as_deref()
+            .filter(|url| !url.is_empty() && !crate::images::is_youtube_thumbnail(url))
+            .map(str::to_owned)
+            .or_else(|| {
+                resolved_video_id
+                    .filter(|id| crate::util::valid_youtube_id(id))
+                    .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+            });
+        let link = video.map(|url| ("Open in YouTube Music", url)).or_else(|| {
+            let (kind, id) = now.uri.strip_prefix("spotify:")?.split_once(':')?;
+            (matches!(kind, "track" | "episode")
+                && id.len() == 22
+                && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+            .then(|| {
+                (
+                    "Open in Spotify",
+                    format!("https://open.spotify.com/{kind}/{id}"),
+                )
+            })
+        });
         Self {
-            title: now.title.clone(),
+            title: if now.title.trim().is_empty() {
+                "Unknown track".into()
+            } else {
+                now.title.clone()
+            },
             artists: now.subtitle.clone(),
             album: now.album_name.clone(),
-            cover: now.art_url.clone(),
-            link: crate::util::open_spotify_url(&now.uri),
+            cover,
+            link,
             started_ms,
-            ends_ms: started_ms + i64::from(now.duration_ms),
+            duration_ms: now.duration_ms,
         }
     }
 
@@ -50,22 +77,20 @@ impl Presence {
             && self.cover == other.cover
             && self.link == other.link
             && (self.started_ms - other.started_ms).abs() < 1500
-            && self.ends_ms - self.started_ms == other.ends_ms - other.started_ms
+            && self.duration_ms == other.duration_ms
     }
 
-    fn activity(&self) -> Value {
+    fn activity(&self, cover: Option<&str>) -> Value {
         let mut assets = json!({
-            "large_image": self.cover.as_deref().unwrap_or(LOGO_ASSET),
+            "large_image": cover.unwrap_or(LOGO_ASSET),
+            "large_text": if cover.is_none() { "Oxidify".to_owned() } else if self.album.is_empty() { field(&self.title) } else { field(&self.album) },
         });
-        if !self.album.is_empty() {
-            assets["large_text"] = json!(field(&self.album));
-        }
-        if self.cover.is_some() {
+        if cover.is_some() {
             assets["small_image"] = json!(LOGO_ASSET);
             assets["small_text"] = json!("Oxidify");
             assets["small_url"] = json!(REPOSITORY);
-            if let Some(link) = &self.link {
-                assets["large_url"] = json!(link);
+            if let Some((_, url)) = &self.link {
+                assets["large_url"] = json!(url);
             }
         } else {
             assets["large_url"] = json!(REPOSITORY);
@@ -73,14 +98,17 @@ impl Presence {
         let mut activity = json!({
             "type": 2,
             "details": field(&self.title),
-            "timestamps": { "start": self.started_ms, "end": self.ends_ms },
+            "timestamps": { "start": self.started_ms },
             "assets": assets,
         });
-        if !self.artists.is_empty() {
+        if self.duration_ms > 0 {
+            activity["timestamps"]["end"] = json!(self.started_ms + i64::from(self.duration_ms));
+        }
+        if !self.artists.trim().is_empty() {
             activity["state"] = json!(field(&self.artists));
         }
-        if let Some(link) = &self.link {
-            activity["buttons"] = json!([{ "label": "Open in Spotify", "url": link }]);
+        if let Some((label, url)) = &self.link {
+            activity["buttons"] = json!([{ "label": label, "url": url }]);
         }
         activity
     }
@@ -160,8 +188,7 @@ fn run(receiver: Receiver<Option<Presence>>) {
             }
         }
         if let Some(connected) = pipe.as_mut() {
-            nonce += 1;
-            match set_activity(connected.as_mut(), wanted.as_ref(), nonce) {
+            match set_activity(connected.as_mut(), wanted.as_ref(), &mut nonce) {
                 Ok(()) => applied = true,
                 Err(error) => {
                     log::debug!("Discord connection lost: {error}");
@@ -267,17 +294,30 @@ fn connect() -> io::Result<Box<dyn Pipe>> {
     Ok(pipe)
 }
 
-fn set_activity(pipe: &mut dyn Pipe, presence: Option<&Presence>, nonce: u64) -> io::Result<()> {
-    let request = json!({
-        "cmd": "SET_ACTIVITY",
-        "args": {
-            "pid": std::process::id(),
-            "activity": presence.map(Presence::activity),
-        },
-        "nonce": nonce.to_string(),
-    });
-    send(pipe, 1, &request)?;
-    let answer = reply(pipe)?;
+fn set_activity(
+    pipe: &mut dyn Pipe,
+    presence: Option<&Presence>,
+    nonce: &mut u64,
+) -> io::Result<()> {
+    let mut submit = |activity| {
+        *nonce += 1;
+        let request = json!({
+            "cmd": "SET_ACTIVITY",
+            "args": {
+                "pid": std::process::id(),
+                "activity": activity,
+            },
+            "nonce": nonce.to_string(),
+        });
+        send(pipe, 1, &request)?;
+        reply(pipe)
+    };
+    let mut answer = submit(presence.map(|song| song.activity(song.cover.as_deref())))?;
+    if answer["evt"] == "ERROR"
+        && let Some(song) = presence.filter(|song| song.cover.is_some())
+    {
+        answer = submit(Some(song.activity(None)))?;
+    }
     if answer["evt"] == "ERROR" {
         log::warn!(
             "Discord rejected the presence: {}",
