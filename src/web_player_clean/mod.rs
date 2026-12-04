@@ -1858,8 +1858,6 @@ enum TrackRows {
 enum TrackRowError {
     ItemMissing,
     TypeUnrecognized,
-    Unavailable,
-    RestrictionPresent,
     IdentityInvalid,
     NameInvalid,
     DurationInvalid,
@@ -1873,8 +1871,6 @@ impl TrackRowError {
         stage.incomplete(match self {
             Self::ItemMissing => "track_item_missing",
             Self::TypeUnrecognized => "track_type_unrecognized",
-            Self::Unavailable => "track_unavailable",
-            Self::RestrictionPresent => "track_restriction_present",
             Self::IdentityInvalid => "track_identity_invalid",
             Self::NameInvalid => "track_name_invalid",
             Self::DurationInvalid => "track_duration_invalid",
@@ -1975,22 +1971,7 @@ fn partner_track_data<'a>(
     }
     let track = wrapper.get("data").ok_or(TrackRowError::ItemMissing)?;
     match track.get("__typename").and_then(Value::as_str) {
-        Some("Track") => {
-            if track
-                .pointer("/playability/playable")
-                .and_then(Value::as_bool)
-                == Some(false)
-            {
-                return Err(TrackRowError::Unavailable);
-            }
-            if track
-                .get("restrictions")
-                .is_some_and(|value| !value.is_null())
-            {
-                return Err(TrackRowError::RestrictionPresent);
-            }
-            Ok(Some((track, wrapper.get("_uri").and_then(nonempty))))
-        }
+        Some("Track") => Ok(Some((track, wrapper.get("_uri").and_then(nonempty)))),
         Some(kind) if skipped_type(kind) => skip_partner_wrapper(wrapper),
         _ => Err(TrackRowError::TypeUnrecognized),
     }
@@ -2154,18 +2135,7 @@ fn api_track_data(row: &Value) -> Result<Option<&Value>, TrackRowError> {
             }
             Ok(None)
         }
-        Some("track") => {
-            if track.get("is_playable").and_then(Value::as_bool) == Some(false) {
-                return Err(TrackRowError::Unavailable);
-            }
-            if track
-                .get("restrictions")
-                .is_some_and(|value| !value.is_null())
-            {
-                return Err(TrackRowError::RestrictionPresent);
-            }
-            Ok(Some(track))
-        }
+        Some("track") => Ok(Some(track)),
         _ => Err(TrackRowError::TypeUnrecognized),
     }
 }

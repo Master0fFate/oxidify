@@ -216,7 +216,7 @@ playlists in Oxidify. Pick one of these options from the opening screen or
 from **Your Library → Import playlists** (expand the sidebar if it is collapsed). To reopen
 the setup screen, choose **Settings → About → Back to onboarding**:
 
-- **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection.
+- **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection. Tracks with valid metadata are imported even when Spotify marks them unplayable; alternate local audio looks for third-party recordings.
 - **Paste track list:** In the Spotify desktop app, select the songs in
   a playlist and copy them. Paste the track links into Oxidify. Paste
   individual track links, not the playlist link. In Your Library, the paste

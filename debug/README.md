@@ -34,12 +34,13 @@ incomplete` or `liked/read: incomplete`. For example:
 
 That older-build event means Spotify returned a later page of a playlist,
 but Oxidify could not validate one of its track rows. It doesn't identify the
-track or the exact field. Retry on a build with the new event codes to tell
-apart an unavailable or restricted track, an unexpected type, and missing
-or invalid identity, duration, name, or artist data. A changed revision or
-snapshot is different: retry once the playlist stops changing. If the same
-warning persists, share the Oxidify version, the action (open picker, import,
-or refresh), and only the diagnostic reader's output from the attempt.
+track or the exact field. Current builds give separate codes for unexpected
+media types and missing or invalid identity, duration, name, or artist data.
+Older builds can also report `track_unavailable` or `track_restriction_present`;
+those playback flags no longer block a web import with valid track metadata.
+If a revision or snapshot changed, retry once the playlist stops changing.
+If the warning persists, share the Oxidify version, the action (open picker,
+import, or refresh), and only the reader's output from the attempt.
 
 `partner_*` is the Spotify web-player interface; `api_*` is the Web API used
 with the web-import session as a fallback. `fetched` means the Spotify read
