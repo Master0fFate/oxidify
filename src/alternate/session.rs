@@ -116,12 +116,12 @@ impl Session {
     }
 
     /// Replace the context list without restarting the current item.
-    pub fn adopt_tracks(&mut self, tracks: Vec<LocalTrack>, offset: usize) {
+    pub fn adopt_tracks(&mut self, tracks: Vec<LocalTrack>, offset: usize, indexed: bool) {
         if tracks.is_empty() {
             return;
         }
         let current_index = self.current_index();
-        let current_uri = self.current().map(|track| track.uri.clone());
+        let current_track = self.current().cloned();
         let anchor_uri = self.order[..self.index_in_order]
             .iter()
             .rev()
@@ -139,22 +139,38 @@ impl Session {
         let mapped = |index| manual.binary_search(&index).ok().map(|i| context_len + i);
         let manual_current = current_index.and_then(mapped);
         let current = manual_current.unwrap_or_else(|| {
-            current_uri
-                .as_deref()
+            if indexed {
+                return offset.min(context_len - 1);
+            }
+            current_track
+                .as_ref()
+                .and_then(|current| {
+                    (tracks.get(offset) == Some(current))
+                        .then_some(offset)
+                        .or_else(|| {
+                            tracks[..context_len]
+                                .iter()
+                                .position(|track| track == current)
+                        })
+                        .or_else(|| {
+                            tracks[..context_len]
+                                .iter()
+                                .position(|track| track.uri == current.uri)
+                        })
+                })
+                .unwrap_or_else(|| offset.min(context_len - 1))
+        });
+        let anchor = if indexed {
+            offset.min(context_len - 1)
+        } else {
+            anchor_uri
                 .and_then(|uri| {
                     tracks[..context_len]
                         .iter()
                         .position(|track| track.uri == uri)
                 })
                 .unwrap_or_else(|| offset.min(context_len - 1))
-        });
-        let anchor = anchor_uri
-            .and_then(|uri| {
-                tracks[..context_len]
-                    .iter()
-                    .position(|track| track.uri == uri)
-            })
-            .unwrap_or_else(|| offset.min(context_len - 1));
+        };
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
         self.manual = (context_len..self.tracks.len()).collect();
@@ -171,7 +187,9 @@ impl Session {
         } else {
             self.rebuild_order(current, &queued);
         }
-        if self.current().map(|track| track.uri.as_str()) != current_uri.as_deref() {
+        if self.current().map(|track| track.uri.as_str())
+            != current_track.as_ref().map(|track| track.uri.as_str())
+        {
             self.position_ms = 0;
             self.position_at = None;
             self.clear_source();
@@ -196,19 +214,37 @@ impl Session {
     }
 
     pub fn add_to_queue(&mut self, track: LocalTrack) {
-        let index = self.tracks.len();
-        self.tracks.push(track);
-        self.manual.insert(index);
-        if self.order.is_empty() {
-            self.order.push(index);
-            self.index_in_order = 0;
+        self.insert_queued([track]);
+    }
+
+    pub fn add_many_to_queue(&mut self, tracks: Vec<LocalTrack>) {
+        if tracks.is_empty() {
             return;
         }
-        let mut insert_at = self.index_in_order + 1;
+        if self.playback == Playback::Stopped {
+            if self.audio_ready {
+                if self.index_in_order + 1 < self.order.len() {
+                    self.index_in_order += 1;
+                    self.begin_current();
+                } else {
+                    self.stop();
+                }
+            }
+            self.playback = Playback::Paused;
+        }
+        self.insert_queued(tracks);
+    }
+
+    fn insert_queued(&mut self, tracks: impl IntoIterator<Item = LocalTrack>) {
+        let mut insert_at = (self.index_in_order + 1).min(self.order.len());
         while insert_at < self.order.len() && self.manual.contains(&self.order[insert_at]) {
             insert_at += 1;
         }
-        self.order.insert(insert_at, index);
+        let first = self.tracks.len();
+        self.tracks.extend(tracks);
+        let indices = first..self.tracks.len();
+        self.manual.extend(indices.clone());
+        self.order.splice(insert_at..insert_at, indices);
     }
 
     pub fn toggle(&mut self) -> Advance {
@@ -691,6 +727,7 @@ mod tests {
             duration_ms: 180_000,
             is_episode: false,
             video_id: None,
+            selected_direct: false,
         }
     }
 
@@ -901,6 +938,7 @@ mod tests {
                 track("spotify:track:2", "c"),
             ],
             0,
+            false,
         );
         assert_eq!(session.current().unwrap().title, "a");
         assert_eq!(session.playback(), Playback::Playing);
@@ -920,6 +958,7 @@ mod tests {
         session.adopt_tracks(
             vec![track("spotify:track:0", "a"), track("spotify:track:1", "b")],
             0,
+            false,
         );
         let queue: Vec<_> = session
             .snapshot()

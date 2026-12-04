@@ -6,8 +6,7 @@ These instructions add implementation constraints for coding agents.
 ## Product boundaries
 
 - Keep Oxidify a small native music player for a Spotify library, with its
-  alternate local playback mode. Do not add a browser engine, telemetry, or a
-  hosted backend.
+  alternate local playback mode. Do not add telemetry
 - Spotify playback capabilities come from librespot and require confirmed
   Premium. Do not advertise or implement a capability merely because its name
   appears in a protobuf or enum. In particular, do not pursue Spotify Lossless

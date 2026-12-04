@@ -573,6 +573,11 @@ impl Engine {
                 self.emit();
                 self.sync_prefetch();
             }
+            PlayerCommand::AddManyToQueue(tracks) => {
+                self.session.add_many_to_queue(tracks);
+                self.emit();
+                self.sync_prefetch();
+            }
             PlayerCommand::Load(spec) => self.start_hydrate(spec),
         }
     }
@@ -1002,7 +1007,14 @@ impl Engine {
         let offset = offset_index(&spec, &tracks);
         if self.seeded_play {
             let prev = self.session.current().map(|track| track.uri.clone());
-            self.session.adopt_tracks(tracks, offset);
+            let indexed = spec.offset_uri.is_none()
+                && !spec.uris.is_empty()
+                && tracks.len() == spec.uris.len().min(MAX_TRACKS)
+                && tracks
+                    .iter()
+                    .zip(&spec.uris)
+                    .all(|(track, uri)| &track.uri == uri);
+            self.session.adopt_tracks(tracks, offset, indexed);
             let now = self.session.current().map(|track| track.uri.clone());
             if now != prev {
                 let play = matches!(
@@ -1289,6 +1301,8 @@ impl Engine {
     fn unplayable_reason(&self, track: &LocalTrack) -> Option<&str> {
         if track.is_episode {
             Some(PODCASTS_UNSUPPORTED)
+        } else if track.selected_direct {
+            None
         } else {
             self.unplayable.get(&track.uri).map(String::as_str)
         }
@@ -1580,6 +1594,16 @@ async fn resolve_and_stream(
             Ok(value) => resolved = Some((id, value)),
             Err(error) => {
                 lookup.forget(&query, &id);
+                if track.selected_direct && track.video_id.as_deref() == Some(id.as_str()) {
+                    send(Job::TransportFailed {
+                        token,
+                        uri: track.uri.clone(),
+                        error: format!(
+                            "Couldn’t play the chosen YouTube recording: {error}. Check the link or choose another recording."
+                        ),
+                    });
+                    return;
+                }
                 log::info!("recording {id} stopped streaming: {error}; searching again");
             }
         }
@@ -1617,12 +1641,23 @@ async fn resolve_and_stream(
     }
     let Some(stream) = select_audio_stream(&resolved.streams) else {
         lookup.forget(&query, &video_id);
-        send(Job::MatchFailed {
-            token,
-            uri: track.uri.clone(),
-            error: "No playable audio stream (need AAC/M4A or MP3; Opus/WebM is not decoded)."
-                .into(),
-        });
+        let error = "No playable audio stream (need AAC/M4A or MP3; Opus/WebM is not decoded).";
+        let job = if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str()) {
+            Job::TransportFailed {
+                token,
+                uri: track.uri.clone(),
+                error: format!(
+                    "Couldn’t play the chosen YouTube recording: {error} Check the link or choose another recording."
+                ),
+            }
+        } else {
+            Job::MatchFailed {
+                token,
+                uri: track.uri.clone(),
+                error: error.into(),
+            }
+        };
+        send(job);
         return;
     };
     let label = resolved.provider.label();

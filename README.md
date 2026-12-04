@@ -177,17 +177,17 @@ cargo install --path .
 ```
 
 On Linux you also need the development packages for ALSA, PulseAudio (which
-covers PipeWire), and the usual windowing libraries, for example on Arch:
+covers PipeWire), WebKitGTK 4.1, GTK 3, D-Bus, and the usual windowing libraries, for example on Arch:
 
 ```bash
-sudo pacman -S --needed alsa-lib libpulse libxkbcommon wayland
+sudo pacman -S --needed alsa-lib libpulse libxkbcommon wayland webkit2gtk-4.1 gtk3 dbus
 ```
 
 and on Debian or Ubuntu:
 
 ```bash
 sudo apt install libasound2-dev libpulse-dev libxkbcommon-dev libwayland-dev \
-  libgl1-mesa-dev
+  libgl1-mesa-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev
 ```
 
 With [Nix](https://nixos.org), `nix develop` provides all of it, along with
@@ -211,26 +211,36 @@ never writes back to them.
 ## Use Oxidify with Spotify Free
 
 You don’t need Spotify Premium or a developer app to import and play local
-playlists in Oxidify. Pick either option from the opening screen or from
-**Your Library → Import**:
+playlists in Oxidify. Pick one of these options from the opening screen or
+from **Your Library → Import playlists** (expand the sidebar if it is collapsed). To reopen
+the setup screen, choose **Settings → About → Back to onboarding**:
 
+- **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection.
 - **Paste track list:** In the Spotify desktop app, select the songs in
   a playlist and copy them. Paste the track links into Oxidify. Paste
-  individual track links, not the playlist link.
-- **From a Spotify data export:** Request your [Spotify account
+  individual track links, not the playlist link. In Your Library, the paste
+  screen flags invalid lines before saving.
+- **From a Spotify export file:** Request your [Spotify account
   data](https://www.spotify.com/account/privacy/). When it arrives,
-  open a Playlist JSON file from the download, copy its contents, then
-  choose **Paste playlist data** in Oxidify.
+  choose **Choose Spotify export file** on the opening screen, or
+  **Your Library → Import playlists → From a Spotify export file**, and pick a
+  Playlist JSON file from the download. Oxidify imports its playlists
+  with their names and track order.
 
 Your playlists appear under **Your Library**, marked **Imported**. Choose
 **Play** to listen through alternate local audio (not Spotify streaming),
-and open **Recordings** to check or fix a match. The playlist stays on
-this device and opens without signing in.
+and open **Recordings** to check a match or save eligible suggestions
+as a group. For a missing song, choose **Add recording** and check a pasted
+YouTube Music or YouTube video link before saving it. Oxidify ignores title labels such as **HD** and **Remastered**
+when looking for the same recording, but keeps live takes and remixes
+separate. The playlist stays on this device and opens without signing in.
 
-If you already have access to an authorized Spotify developer app, the
-**From Spotify** option can import playlists directly and include their
-playlist cover when Spotify provides it. You can set your own cover
-with the pencil on any imported playlist.
+The separate developer-app library import needs Spotify Web API access. Spotify requires the
+owner of a Development Mode app to have active Premium. If you have an
+authorized connection, choose **Import playlists → Import using developer app**
+in **Your Library** to copy playlists and their covers when available. If you
+are signed out, choose **Connect developer app to import** there first. You can set
+your own cover with the pencil on any imported playlist.
 [Using local playlists](docs/_guide/using-oxidify.md#local-playlists).
 
 ## Sign in
@@ -317,19 +327,12 @@ track instead of skipping it.
 
 ## Account safety
 
-We are not aware of a Spotify account being suspended for using Oxidify
-or another librespot player with Premium. Sign-in happens on Spotify's own
-pages, audio uses the quality included with Premium, DRM stays intact, and
-Oxidify does not rip tracks or block ads.
+Oxidify is an unofficial client. Spotify playback through librespot requires
+Premium, but Oxidify can't guarantee account safety. Oxidify doesn't offer
+Spotify ad blocking, track export, or artificial streaming.
 
-Reported suspensions usually involve modded apps that remove ads from free
-accounts, track ripping, or stream manipulation. Oxidify does none of
-those things, and [CONTRIBUTING.md](CONTRIBUTING.md) prohibits them.
-
-Alternate local playback is different: it does not stream from Spotify at
-all. Whether matching and playing third-party audio is acceptable under the
-terms of your account and of the services you point it at is your
-responsibility; see the section above.
+Alternate playback uses third-party audio, not Spotify streams. The terms of
+your account and of the services you use still apply.
 
 ## Keyboard shortcuts
 

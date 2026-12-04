@@ -46,16 +46,23 @@ You can start without connecting Spotify. See
 [Use Oxidify with Spotify Free](https://github.com/Master0fFate/oxidify#use-oxidify-with-spotify-free).
 
 If you're already connected through an authorized developer app, choose
-**Your Library → Import → From Spotify**. Choose **Import** next to a
+**Import playlists → Import using developer app** in **Your Library**. Choose **Import** next to a
 playlist. To pick up changes later, open the saved copy and choose
 **More → Refresh from Spotify**.
 [Spotify app access rules](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
 
+## Import with Spotify web sign-in
+
+Choose **Sign in to import Spotify playlists** on the opening screen. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. You can also choose **Your Library → Import playlists → Import with Spotify web sign-in** later. This uses Spotify's web-player interfaces, which can change or stop working without notice. It does not connect Spotify playback. Sign out of this import session from the onboarding screen.
+
 ## Paste tracks without signing in
 
-Choose **Paste track list** on the opening screen. Open a playlist in the
-Spotify desktop app, click a song, and press Ctrl+A then Ctrl+C (Cmd+A then
-Cmd+C on Mac) to copy the track links. [Spotify's copy instructions](https://community.spotify.com/forum/en/kb/articles/781-how-can-i-download-playlist-data).
+Choose **Paste track list** on the opening screen, or reopen it through
+**Settings → About → Back to onboarding**. To copy a whole list at once,
+open the playlist in the Spotify desktop app, click a song, and press
+Ctrl+A then Ctrl+C (Cmd+A then Cmd+C on Mac) to copy the track links.
+With a Spotify account data download, choose **Choose Spotify export file**
+there and pick a Playlist JSON file. [Spotify's copy instructions](https://community.spotify.com/forum/en/kb/articles/781-how-can-i-download-playlist-data).
 
 Name the playlist, paste the links into **Tracks**, and choose **Save
 playlist**. You can also enter `Artist - Title`, one song per line. Choose

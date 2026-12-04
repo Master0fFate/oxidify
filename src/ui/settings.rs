@@ -1267,6 +1267,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "release notes",
             "keyboard shortcuts",
             "source code",
+            "onboarding",
+            "playlist import",
         ],
         &query,
         |ui| {
@@ -1291,6 +1293,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                if theme::soft_button(
+                    ui,
+                    &palette,
+                    Some(Icon::ArrowLeft),
+                    "Back to onboarding",
+                    false,
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::OpenOnboarding);
+                }
                 let check_label = if app.update_checking {
                     "Checking…"
                 } else {

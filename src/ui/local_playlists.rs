@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, Response, Sense, Stroke,
     pos2, vec2,
@@ -5,8 +7,10 @@ use egui::{
 
 use crate::alternate::Candidate;
 use crate::app::App;
+use crate::backend::WebSession;
 use crate::local_playlists::{
-    LIKED_SONGS_ID, LocalPlaylist, LocalPlaylistTrack, youtube_music_url,
+    LIKED_SONGS_ID, LibraryTrackList, LocalPlaylist, LocalPlaylistTrack, MAX_SPOTIFY_EXPORT_BYTES,
+    validate_library_track_list, youtube_music_url,
 };
 use crate::model::{Action, Loadable};
 use crate::theme::{self, Icon, Palette};
@@ -18,9 +22,30 @@ struct Draft {
     name: String,
     tracks: String,
     track_count: usize,
+    library_import: bool,
+    library_validation: Option<Result<LibraryTrackList, String>>,
     replace: Option<u64>,
     append: Option<u64>,
     submitted: bool,
+}
+
+#[derive(Clone, Default)]
+struct ExportDraft {
+    json: String,
+    opened: bool,
+    clipboard_deadline: Option<Instant>,
+    clipboard_empty: bool,
+    paste_too_large: bool,
+    submitted: bool,
+}
+
+impl ExportDraft {
+    fn can_submit(&self) -> bool {
+        self.clipboard_deadline.is_none()
+            && !self.paste_too_large
+            && self.json.len() <= MAX_SPOTIFY_EXPORT_BYTES
+            && !self.json.trim().is_empty()
+    }
 }
 
 #[derive(Clone)]
@@ -30,9 +55,7 @@ enum Screen {
     Paste(Draft),
     Matches(u64),
     Spotify,
-    Export {
-        submitted: bool,
-    },
+    Export(ExportDraft),
 }
 
 impl Default for Screen {
@@ -47,6 +70,9 @@ struct Panel {
     revision: Option<u64>,
     review: Option<(u64, usize)>,
     direct_review: bool,
+    recording_link: String,
+    recording_request: Option<u64>,
+    confirm_suggestions: bool,
     filter: Option<Filter>,
     from_detail: bool,
     #[cfg(feature = "demo")]
@@ -87,11 +113,12 @@ impl Filter {
         Filter::All,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self, recordings: bool) -> &'static str {
         match self {
             Filter::NeedsCheck => "Needs review",
             Filter::NotFound => "Not found",
             Filter::NotSearched => "Not searched",
+            Filter::Found if recordings => "Matched",
             Filter::Found => "Found",
             Filter::All => "All",
         }
@@ -155,8 +182,30 @@ pub fn open_paste(ctx: &egui::Context) {
     open_screen(ctx, Screen::Paste(Draft::default()));
 }
 
+pub(super) fn open_library_paste(ctx: &egui::Context) {
+    open_screen(
+        ctx,
+        Screen::Paste(Draft {
+            library_import: true,
+            ..Draft::default()
+        }),
+    );
+}
+
 pub fn open_spotify_export(ctx: &egui::Context) {
-    open_screen(ctx, Screen::Export { submitted: false });
+    open_screen(ctx, Screen::Export(ExportDraft::default()));
+}
+
+pub(crate) fn close_spotify_export(ctx: &egui::Context) {
+    let id = modal_id();
+    ctx.data_mut(|data| {
+        if data
+            .get_temp::<Panel>(id)
+            .is_some_and(|panel| matches!(panel.screen, Screen::Export(_)))
+        {
+            data.remove::<bool>(id.with("open"));
+        }
+    });
 }
 
 #[cfg(feature = "demo")]
@@ -261,6 +310,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
     let playlist = &app.settings.local_playlists[playlist_index];
     let matching = app.local_playlist_matching.contains(&id);
     let candidates = app.local_playlist_candidates.get(&id);
+    let metadata_failed = app.local_playlist_metadata_failed.get(&id);
     let review_count = playlist
         .tracks
         .iter()
@@ -269,6 +319,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
             track.selected.is_none()
                 && candidates
                     .and_then(|rows| rows.get(*index))
+                    .and_then(Option::as_ref)
                     .is_some_and(|row| !row.is_empty())
         })
         .count();
@@ -277,16 +328,14 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
         .spotify_source
         .as_ref()
         .is_some_and(|source| importing == Some(source.playlist_id.as_str()));
-    let refresh_enabled = playlist
-        .spotify_source
-        .as_ref()
-        .filter(|source| source.playlist_id != LIKED_SONGS_ID)
-        .map(|source| {
-            app.is_connected()
-                && app.user_id() == Some(source.account_id.as_str())
-                && importing.is_none()
-                && !app.offline
-        });
+    let refresh_enabled = playlist.spotify_source.as_ref().map(|source| {
+        (matches!(&app.spotify_web, WebSession::SignedIn { id, .. } if *id == source.account_id)
+            || source.playlist_id != LIKED_SONGS_ID
+                && app.is_connected()
+                && app.user_id() == Some(source.account_id.as_str()))
+            && importing.is_none()
+            && !app.offline
+    });
     let editable = !matching && !refreshing;
     let playable = !refreshing
         && playlist
@@ -443,7 +492,11 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
                     needs_review: playlist.tracks[index].selected.is_none()
                         && candidates
                             .and_then(|rows| rows.get(index))
+                            .and_then(Option::as_ref)
                             .is_some_and(|row| !row.is_empty()),
+                    metadata_error: metadata_failed
+                        .and_then(|rows| rows.get(&index))
+                        .map(|failure| failure.message()),
                 },
                 actions,
             );
@@ -494,9 +547,12 @@ fn cover_pencil(ui: &egui::Ui, palette: &Palette, cover: Rect, id: u64) -> Respo
 
 fn playable_on(track: &LocalPlaylistTrack, alternate: bool) -> bool {
     if alternate {
-        track_playable(track)
+        track.can_play_alternate()
     } else {
-        track.spotify_id.is_some()
+        track
+            .spotify_id
+            .as_deref()
+            .is_some_and(crate::local_playlists::valid_spotify_id)
     }
 }
 
@@ -742,6 +798,7 @@ struct DetailRow<'a> {
     editable: bool,
     artwork: Option<&'a str>,
     needs_review: bool,
+    metadata_error: Option<&'static str>,
 }
 
 fn detail_row(ui: &mut egui::Ui, palette: &Palette, row: DetailRow<'_>, actions: &mut Vec<Action>) {
@@ -771,6 +828,10 @@ fn detail_row(ui: &mut egui::Ui, palette: &Palette, row: DetailRow<'_>, actions:
         .artist
         .as_deref()
         .filter(|artist| !artist.trim().is_empty());
+    if let Some(error) = row.metadata_error {
+        response.clone().on_hover_text(error);
+    }
+    let subtitle = artist.or(row.metadata_error.map(|_| "Spotify details unavailable"));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -864,17 +925,17 @@ fn detail_row(ui: &mut egui::Ui, palette: &Palette, row: DetailRow<'_>, actions:
     paint_detail_text(
         ui,
         names,
-        y - if artist.is_some() { 8.0 } else { 0.0 },
+        y - if subtitle.is_some() { 8.0 } else { 0.0 },
         title,
         theme::medium(14.5),
         title_color,
     );
-    if let Some(artist) = artist {
+    if let Some(subtitle) = subtitle {
         paint_detail_text(
             ui,
             names,
             y + 9.0,
-            artist,
+            subtitle,
             theme::regular(12.5),
             palette.secondary,
         );
@@ -1077,7 +1138,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let imported = changed
         && match &panel.screen {
             Screen::Paste(draft) => draft.submitted && draft.append.is_none(),
-            Screen::Export { submitted } => *submitted,
+            Screen::Export(draft) => draft.submitted,
             Screen::Spotify => true,
             _ => false,
         };
@@ -1089,7 +1150,13 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         return;
     }
     if changed {
+        if let Some(request) = panel.recording_request.take() {
+            app.actions
+                .push(Action::CancelLocalPlaylistRecording(request));
+        }
+        panel.recording_link.clear();
         panel.review = None;
+        panel.confirm_suggestions = false;
         panel.filter = None;
     }
     panel.revision = Some(app.local_playlist_revision);
@@ -1145,11 +1212,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 Screen::Matches(_) if panel.review.is_some() => ("Choose a recording", "recording"),
                 Screen::Matches(_) => ("Playlist recordings", "matches"),
                 Screen::Spotify => ("Import from Spotify", "spotify"),
-                Screen::Export { .. } => ("Import Spotify data", "export"),
+                Screen::Export(_) => ("Import Spotify data export", "export"),
             };
             theme::text(ui, title, theme::bold(23.0), palette.text);
-            if (matches!(&panel.screen, Screen::Paste(draft) if draft.submitted)
-                || matches!(panel.screen, Screen::Export { submitted: true }))
+            if matches!(&panel.screen, Screen::Paste(draft) if draft.submitted)
                 && let Some(message) = &app.local_playlist_error
             {
                 wrapped(ui, message, theme::regular(14.0), palette.danger);
@@ -1183,9 +1249,15 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                         import_form(ui, &palette, draft, appending_to.as_deref())
                     });
                 }
-                Screen::Export { submitted } => {
+                Screen::Export(draft) => {
                     scroll.show(ui, |ui| {
-                        export_form(ui, &palette, submitted, &mut app.actions)
+                        export_form(
+                            ui,
+                            &palette,
+                            draft,
+                            app.local_playlist_error.as_deref(),
+                            &mut app.actions,
+                        );
                     });
                 }
                 Screen::Matches(id) => {
@@ -1198,7 +1270,11 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             ui.separator();
 
             ui.horizontal_wrapped(|ui| {
-                if let Screen::Paste(draft) = &mut panel.screen {
+                if let Screen::Paste(draft) = &mut panel.screen
+                    && draft.library_import
+                {
+                    library_import_button(ui, &palette, draft, &mut app.actions);
+                } else if let Screen::Paste(draft) = &mut panel.screen {
                     let enabled = draft.track_count > 0;
                     let label = if draft.replace.is_some() {
                         "Save changes"
@@ -1227,6 +1303,21 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                         }
                     }
                 }
+                if let Screen::Export(draft) = &mut panel.screen {
+                    let label = "Import playlists";
+                    let enabled = draft.can_submit();
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| theme::pill_button(ui, &palette, label, true))
+                        .inner;
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+                    });
+                    if response.clicked() {
+                        draft.submitted = true;
+                        app.actions
+                            .push(Action::ImportSpotifyExport(draft.json.clone()));
+                    }
+                }
                 #[cfg(feature = "demo")]
                 if !panel.from_detail
                     && !matches!(panel.screen, Screen::Saved)
@@ -1246,11 +1337,16 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         });
 
     let close = modal.inner || modal.should_close();
+    if close && let Some(request) = panel.recording_request.take() {
+        app.actions
+            .push(Action::CancelLocalPlaylistRecording(request));
+    }
     ctx.data_mut(|data| {
         if close {
             data.remove::<bool>(id.with("open"));
+        } else {
+            data.insert_temp(id, panel);
         }
-        data.insert_temp(id, panel);
     });
 }
 
@@ -1269,42 +1365,75 @@ fn import_actions(
         if theme::pill_button(ui, palette, "Paste tracks", !signed_in).clicked() {
             panel.screen = Screen::Paste(Draft::default());
         }
-        if theme::pill_button(ui, palette, "Import Spotify data", false).clicked() {
-            panel.screen = Screen::Export { submitted: false };
+        if theme::pill_button(ui, palette, "Import Spotify data export", false).clicked() {
+            panel.screen = Screen::Export(ExportDraft::default());
         }
     });
 }
 
 fn spotify_picker(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea) {
     let palette = app.palette;
-    let Some(account_id) = app.user_id().filter(|_| app.is_connected()) else {
+    if app.offline {
         secondary(
             ui,
             &palette,
-            "Sign in to Spotify to import from your library.",
+            "Your Spotify library needs an internet connection. You can still import a Spotify data export or paste a track list.",
         );
         return;
-    };
+    }
     if let Some(message) = &app.local_playlist_error {
         wrapped(ui, message, theme::regular(14.0), palette.danger);
     }
-    let account_id = account_id.to_owned();
-    let library = &app.library.playlists;
-    let loading = app.library.playlist_fetch.loading || library.is_loading();
-    let load_error = app
-        .library
-        .playlist_fetch
-        .error
-        .as_deref()
-        .or(match library {
-            Loadable::Failed(message) => Some(message.as_str()),
-            _ => None,
-        });
-    let playlists = library.get().map_or(&[][..], Vec::as_slice);
+    let through_web = app.spotify_web_picker;
+    let (playlists, loading, load_error, account_id) = if through_web {
+        let WebSession::SignedIn { id, .. } = &app.spotify_web else {
+            secondary(
+                ui,
+                &palette,
+                "Sign in to Spotify to import from your library.",
+            );
+            return;
+        };
+        (
+            app.spotify_web_playlists.as_slice(),
+            app.spotify_web_loading,
+            app.spotify_web_error.as_deref(),
+            id.to_owned(),
+        )
+    } else {
+        let Some(account_id) = app.user_id().filter(|_| app.is_connected()) else {
+            secondary(
+                ui,
+                &palette,
+                "Sign in to Spotify to import from your library.",
+            );
+            return;
+        };
+        let library = &app.library.playlists;
+        let error = app
+            .library
+            .playlist_fetch
+            .error
+            .as_deref()
+            .or(match library {
+                Loadable::Failed(message) => Some(message.as_str()),
+                _ => None,
+            });
+        (
+            library.get().map_or(&[][..], Vec::as_slice),
+            app.library.playlist_fetch.loading || library.is_loading(),
+            error,
+            account_id.to_owned(),
+        )
+    };
     if let Some(error) = load_error {
         wrapped(ui, error, theme::regular(14.0), palette.danger);
         if theme::pill_button(ui, &palette, "Try again", false).clicked() {
-            app.actions.push(Action::OpenSpotifyPlaylistPicker);
+            app.actions.push(if through_web {
+                Action::OpenSpotifyWebPlaylistPicker
+            } else {
+                Action::OpenSpotifyPlaylistPicker
+            });
         }
     }
     if playlists.is_empty() {
@@ -1355,7 +1484,7 @@ fn spotify_picker(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea) {
                             let label = if saved.is_some() { "Refresh" } else { "Import" };
                             let enabled = importing.is_none()
                                 && !playlist.id.is_empty()
-                                && playlist.id != LIKED_SONGS_ID
+                                && (through_web || playlist.id != LIKED_SONGS_ID)
                                 && saved.is_none_or(|saved| {
                                     !app.local_playlist_matching.contains(&saved.id)
                                 });
@@ -1377,7 +1506,10 @@ fn spotify_picker(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea) {
                                     refresh: saved.map(|saved| saved.id),
                                 });
                             }
-                            if !playlist.owned_by(&account_id) && !playlist.collaborative {
+                            if !through_web
+                                && !playlist.owned_by(&account_id)
+                                && !playlist.collaborative
+                            {
                                 response.on_hover_text(
                                     "Spotify may limit imports to playlists you own or can edit.",
                                 );
@@ -1394,7 +1526,11 @@ fn spotify_picker(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea) {
                             )
                             .clicked()
                         {
-                            action = Some(Action::OpenUrl(spotify_playlist_url(&playlist.id)));
+                            action = Some(Action::OpenUrl(if playlist.id == LIKED_SONGS_ID {
+                                "https://open.spotify.com/collection/tracks".to_owned()
+                            } else {
+                                format!("https://open.spotify.com/playlist/{}", playlist.id)
+                            }));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let name = if playlist.name.is_empty() {
@@ -1475,12 +1611,20 @@ fn import_form(
         })
         .inner;
     if tracks.changed() {
-        draft.track_count = crate::local_playlists::clipboard_track_count(&draft.tracks);
+        if draft.library_import {
+            draft.library_validation = Some(validate_library_track_list(&draft.tracks));
+        } else {
+            draft.track_count = crate::local_playlists::clipboard_track_count(&draft.tracks);
+        }
     }
     if name_changed || tracks.changed() {
         draft.submitted = false;
     }
-    if draft.track_count > 0 {
+    if draft.library_import {
+        if let Some(validation) = &draft.library_validation {
+            library_import_status(ui, palette, validation, &draft.name);
+        }
+    } else if draft.track_count > 0 {
         secondary(
             ui,
             palette,
@@ -1493,21 +1637,148 @@ fn import_form(
     }
 }
 
-fn export_form(
+fn library_import_status(
     ui: &mut egui::Ui,
     palette: &Palette,
-    submitted: &mut bool,
-    actions: &mut Vec<Action>,
+    validation: &Result<LibraryTrackList, String>,
+    name: &str,
 ) {
+    let list = match validation {
+        Ok(list) if list.valid_count + list.invalid_count == 0 => return,
+        Ok(list) => list,
+        Err(error) => {
+            wrapped(ui, error, theme::regular(14.0), palette.danger);
+            return;
+        }
+    };
     secondary(
         ui,
         palette,
-        "Download your account data from Spotify. Open a Playlist JSON file from the download in a text editor, copy its contents, then paste them here.",
+        format!(
+            "{} valid · {} invalid",
+            list.valid_count, list.invalid_count
+        ),
+    );
+    if let Some((line, error)) = &list.first_invalid {
+        wrapped(
+            ui,
+            format!("Line {line}: {error}"),
+            theme::regular(14.0),
+            palette.danger,
+        );
+        if list.valid_count > 0 {
+            secondary(ui, palette, "Only the valid tracks will be saved.");
+        }
+    }
+    if list.needs_name && name.trim().is_empty() {
+        wrapped(
+            ui,
+            "Enter a playlist name for tracks pasted as text.",
+            theme::regular(14.0),
+            palette.danger,
+        );
+    }
+}
+
+fn library_import_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    draft: &mut Draft,
+    actions: &mut Vec<Action>,
+) {
+    let list = draft
+        .library_validation
+        .as_ref()
+        .and_then(|validation| validation.as_ref().ok());
+    let name = draft.name.trim();
+    let mixed = list.is_some_and(|list| list.valid_count > 0 && list.invalid_count > 0);
+    let label = if mixed {
+        "Save valid tracks"
+    } else {
+        "Save playlist"
+    };
+    let enabled =
+        list.is_some_and(|list| list.valid_count > 0 && (!list.needs_name || !name.is_empty()));
+    let response = ui
+        .add_enabled_ui(enabled, |ui| theme::pill_button(ui, palette, label, true))
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if response.clicked()
+        && let Some(list) = list
+    {
+        draft.submitted = true;
+        actions.push(Action::ImportLibraryTrackList {
+            name: name.to_owned(),
+            text: if mixed {
+                list.valid_text.clone()
+            } else {
+                draft.tracks.clone()
+            },
+        });
+        ui.ctx().request_repaint();
+    }
+}
+
+fn export_form(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    draft: &mut ExportDraft,
+    error: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
+    let editor_id = modal_id().with("spotify-export-json");
+    if let Some(deadline) = draft.clipboard_deadline {
+        let pasted = ui.input_mut(|input| {
+            let index = input
+                .events
+                .iter()
+                .position(|event| matches!(event, egui::Event::Paste(_)))?;
+            match input.events.remove(index) {
+                egui::Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(text) = pasted {
+            draft.clipboard_deadline = None;
+            draft.clipboard_empty = text.trim().is_empty();
+            draft.paste_too_large = text.len() > MAX_SPOTIFY_EXPORT_BYTES;
+            if !draft.clipboard_empty && !draft.paste_too_large {
+                draft.json = text;
+                draft.submitted = false;
+                ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(editor_id));
+                ui.memory_mut(|memory| memory.request_focus(editor_id));
+            }
+        } else if Instant::now() >= deadline {
+            draft.clipboard_deadline = None;
+            draft.clipboard_empty = true;
+        } else {
+            ui.ctx()
+                .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+    if !draft.opened {
+        draft.opened = true;
+        ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(editor_id));
+        ui.memory_mut(|memory| memory.request_focus(editor_id));
+    }
+    secondary(
+        ui,
+        palette,
+        "Pick a Playlist JSON file from your Spotify account data download, or open one in a text editor and copy its full contents (up to 4 MiB) here.",
     );
     ui.horizontal_wrapped(|ui| {
-        if theme::pill_button(ui, palette, "Paste playlist data", true).clicked() {
+        let label = "Paste playlist data";
+        let paste = theme::pill_button(ui, palette, label, false);
+        paste.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if paste.clicked() && draft.clipboard_deadline.is_none() {
+            draft.clipboard_deadline = Some(Instant::now() + Duration::from_millis(250));
+            draft.clipboard_empty = false;
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.ctx().request_repaint_after(Duration::from_millis(32));
+        }
+        if theme::pill_button(ui, palette, "Choose Playlist JSON file", false).clicked() {
+            actions.push(Action::ChooseSpotifyExportFile);
         }
         if theme::pill_button(ui, palette, "Spotify data download", false).clicked() {
             actions.push(Action::OpenUrl(
@@ -1515,19 +1786,53 @@ fn export_form(
             ));
         }
     });
-    let paste = ui.input_mut(|input| {
-        let index = input
-            .events
-            .iter()
-            .position(|event| matches!(event, egui::Event::Paste(_)))?;
-        match input.events.remove(index) {
-            egui::Event::Paste(text) => Some(text),
-            _ => None,
-        }
-    });
-    if let Some(text) = paste {
-        *submitted = true;
-        actions.push(Action::ImportSpotifyExport(text));
+    let rejected_paste = ui.memory(|memory| memory.has_focus(editor_id))
+        && ui.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| {
+                !matches!(event, egui::Event::Paste(text) if text.len() > MAX_SPOTIFY_EXPORT_BYTES)
+            });
+            before != input.events.len()
+        });
+    let label = theme::text(ui, "Playlist JSON", theme::semibold(14.0), palette.text);
+    let editor = egui::ScrollArea::vertical()
+        .id_salt("spotify-export-editor")
+        .max_height(160.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut draft.json)
+                    .id(editor_id)
+                    .desired_width(ui.available_width())
+                    .desired_rows(6)
+                    .font(theme::regular(14.0))
+                    .margin(Margin::symmetric(10, 8))
+                    .background_color(palette.surface)
+                    .hint_text("Paste the full Playlist JSON here"),
+            )
+            .labelled_by(label.id)
+        })
+        .inner;
+    if editor.changed() || rejected_paste {
+        draft.submitted = false;
+        draft.clipboard_empty = false;
+        draft.paste_too_large = rejected_paste;
+    }
+    let error = if draft.paste_too_large {
+        Some("Pasted text exceeds 4 MiB and was not inserted.")
+    } else if draft.json.len() > MAX_SPOTIFY_EXPORT_BYTES {
+        Some("Playlist JSON exceeds 4 MiB. Reduce its size before importing.")
+    } else if draft.clipboard_empty {
+        Some(
+            "No text was available to paste. Copy the Playlist JSON or paste it into the field with your keyboard.",
+        )
+    } else if draft.submitted {
+        error
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        wrapped(ui, error, theme::regular(14.0), palette.danger);
     }
 }
 
@@ -1566,12 +1871,16 @@ fn saved_playlists(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea, p
         .count();
     let source = playlist.spotify_source.as_ref();
     let can_refresh = source.is_some_and(|source| {
-        signed_in && !app.offline && app.user_id() == Some(source.account_id.as_str())
+        !app.offline && (matches!(&app.spotify_web, WebSession::SignedIn { id, .. } if *id == source.account_id)
+            || source.playlist_id != LIKED_SONGS_ID && signed_in && app.user_id() == Some(source.account_id.as_str()))
     });
     let refreshing = source.is_some_and(|source| importing == Some(source.playlist_id.as_str()));
     let import_pending = importing.is_some();
     let refresh_error = app.local_playlist_error.as_deref();
-    let playable = playlist.tracks.iter().any(track_playable);
+    let playable = playlist
+        .tracks
+        .iter()
+        .any(LocalPlaylistTrack::can_play_alternate);
     let alternate = app.alternate_local();
     let actions = &mut app.actions;
 
@@ -1710,9 +2019,13 @@ fn saved_playlists(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea, p
                 if super::widgets::menu_item(ui, &palette, Some(Icon::Copy), "Paste tracks") {
                     panel.screen = Screen::Paste(Draft::default());
                 }
-                if super::widgets::menu_item(ui, &palette, Some(Icon::Disc), "Import Spotify data")
-                {
-                    panel.screen = Screen::Export { submitted: false };
+                if super::widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::Disc),
+                    "Import Spotify data export",
+                ) {
+                    panel.screen = Screen::Export(ExportDraft::default());
                 }
                 super::widgets::menu_separator(ui, &palette);
                 if super::widgets::menu_item(ui, &palette, Some(Icon::Plus), "Add tracks") {
@@ -1735,7 +2048,7 @@ fn saved_playlists(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea, p
                         ..Draft::default()
                     });
                 }
-                if let Some(source) = source.filter(|source| source.playlist_id != LIKED_SONGS_ID)
+                if let Some(source) = source
                     && super::widgets::menu_item_enabled(
                         ui,
                         &palette,
@@ -1868,6 +2181,7 @@ fn matches_dialog(
                 button.on_disabled_hover_text(reason);
             } else if button.clicked() {
                 panel.review = None;
+                panel.confirm_suggestions = false;
                 panel.filter = None;
                 app.actions.push(Action::FindLocalPlaylistMatches(id));
             }
@@ -1896,12 +2210,15 @@ fn managed_tracks(
     };
     let palette = app.palette;
     let count = playlist.tracks.len();
+    let recordings = matches!(panel.screen, Screen::Matches(_));
     let matching = app.local_playlist_matching.contains(&id);
+    let refreshing = recordings && app.local_playlist_refreshing(id);
     let did_search = app.local_playlist_candidates.get(&id);
     let failed = app
         .local_playlist_failed
         .get(&id)
         .map_or(&[][..], Vec::as_slice);
+    let metadata_failed = app.local_playlist_metadata_failed.get(&id);
     let actions = &mut app.actions;
     let editing = {
         #[cfg(feature = "demo")]
@@ -1922,7 +2239,12 @@ fn managed_tracks(
     let candidates_of = |index: usize| {
         did_search
             .and_then(|results| results.get(index))
-            .map(Vec::as_slice)
+            .and_then(Option::as_deref)
+    };
+    let metadata_error = |index: usize| {
+        metadata_failed
+            .and_then(|rows| rows.get(&index))
+            .map(|failure| failure.message())
     };
     let statuses: Vec<Status> = playlist
         .tracks
@@ -1932,7 +2254,7 @@ fn managed_tracks(
             Status::of(
                 track,
                 candidates_of(index),
-                failed.binary_search(&index).is_ok(),
+                failed.binary_search(&index).is_ok() || metadata_error(index).is_some(),
             )
         })
         .collect();
@@ -1943,6 +2265,7 @@ fn managed_tracks(
         .map(|(index, _)| index)
         .collect();
     if let Some(key) = panel.review {
+        panel.confirm_suggestions = false;
         let remaining = needs_check.len() - usize::from(statuses[key.1] == Status::NeedsCheck);
         let next = if panel.direct_review {
             None
@@ -1963,6 +2286,8 @@ fn managed_tracks(
                 candidates: candidates_of(key.1).unwrap_or(&[]),
                 remaining,
                 next,
+                check: app.direct_recording_check.as_ref(),
+                can_check: !app.offline && !matching && !refreshing,
             },
             actions,
             panel,
@@ -1973,11 +2298,18 @@ fn managed_tracks(
     if did_search.is_some() && !editing {
         let not_found = Filter::NotFound.count(&statuses);
         let not_searched = Filter::NotSearched.count(&statuses);
-        let mut summary = vec![format!("{} found", Filter::Found.count(&statuses))];
+        let matched = Filter::Found.count(&statuses);
+        let mut summary = vec![if recordings {
+            format!("{matched} matched")
+        } else {
+            format!("{matched} found")
+        }];
         if !needs_check.is_empty() {
-            summary.push(match needs_check.len() {
-                1 => "1 needs review".to_owned(),
-                n => format!("{n} need review"),
+            summary.push(match (recordings, needs_check.len()) {
+                (true, 1) => "1 song with suggestions to review".to_owned(),
+                (true, n) => format!("{n} songs with suggestions to review"),
+                (false, 1) => "1 needs review".to_owned(),
+                (false, n) => format!("{n} need review"),
             });
         }
         if not_found > 0 {
@@ -1990,6 +2322,13 @@ fn managed_tracks(
     } else if !matching && !editing {
         let matched = Filter::Found.count(&statuses);
         secondary(ui, &palette, format!("{matched} of {count} matched"));
+    }
+    if recordings && !editing && !needs_check.is_empty() && !matching && !refreshing {
+        if suggestion_confirmation(ui, &palette, &mut panel.confirm_suggestions) {
+            actions.push(Action::UseLocalPlaylistSuggestions(id));
+        }
+    } else {
+        panel.confirm_suggestions = false;
     }
     let filter = if editing {
         Filter::All
@@ -2004,7 +2343,7 @@ fn managed_tracks(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for option in Filter::ALL {
-                let label = format!("{} {}", option.label(), option.count(&statuses));
+                let label = format!("{} {}", option.label(recordings), option.count(&statuses));
                 if theme::soft_button(ui, &palette, None, &label, option == filter).clicked()
                     && panel.filter != Some(option)
                 {
@@ -2027,6 +2366,11 @@ fn managed_tracks(
         secondary(ui, &palette, message);
         return;
     }
+    let scroll = if recordings {
+        scroll.max_height((ui.available_height() - 50.0).max(0.0))
+    } else {
+        scroll
+    };
     scroll.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, rows| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for index in visible[rows].iter().copied() {
@@ -2054,12 +2398,40 @@ fn managed_tracks(
                         track: &playlist.tracks[index],
                         status: statuses[index],
                         candidates: candidates_of(index),
+                        metadata_error: metadata_error(index),
                     },
                     panel,
                 );
             });
         }
     });
+}
+
+fn suggestion_confirmation(ui: &mut egui::Ui, palette: &Palette, confirming: &mut bool) -> bool {
+    let button = |ui: &mut egui::Ui, label: &str, primary| {
+        let response = theme::pill_button(ui, palette, label, primary);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        response.clicked()
+    };
+    if !*confirming {
+        *confirming = button(ui, "Use suggested recordings", false);
+        return false;
+    }
+
+    secondary(
+        ui,
+        palette,
+        "Only strong suggestions with an exact title match will be saved. Existing choices won’t \
+         change. An exact title doesn’t verify the artist, so you may get the wrong song or artist.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        let save = button(ui, "Save suggested recordings", true);
+        if button(ui, "Cancel", false) || save {
+            *confirming = false;
+        }
+        save
+    })
+    .inner
 }
 
 const ROW_HEIGHT: f32 = 54.0;
@@ -2070,6 +2442,7 @@ struct Row<'a> {
     track: &'a LocalPlaylistTrack,
     status: Status,
     candidates: Option<&'a [Candidate]>,
+    metadata_error: Option<&'static str>,
 }
 
 fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) {
@@ -2079,6 +2452,7 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
         track,
         status,
         candidates,
+        metadata_error,
     } = row;
     let key = (playlist, index);
     let width = ui.available_width();
@@ -2090,7 +2464,9 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
             let (label, enabled) = match status {
                 Status::Found => ("View recording", true),
                 Status::NeedsCheck => ("Choose recording", true),
-                Status::NotFound | Status::NotSearched | Status::Unmatched => ("", false),
+                Status::NotFound | Status::NotSearched | Status::Unmatched => {
+                    ("Add recording", true)
+                }
             };
             if enabled && theme::pill_button(ui, palette, label, false).clicked() {
                 panel.review = Some(key);
@@ -2136,9 +2512,9 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
                     (None, Some([best, ..]), _) => {
                         format!("Suggested: {} · Not selected", candidate_text(best))
                     }
-                    (_, _, Status::NotSearched) => {
-                        "YouTube was busy. Choose Find matches to search again.".to_owned()
-                    }
+                    (_, _, Status::NotSearched) => metadata_error
+                        .unwrap_or("YouTube was busy. Choose Find matches to search again.")
+                        .to_owned(),
                     (None, Some(_), _) => "No match found on YouTube".to_owned(),
                     (None, None, _) => String::new(),
                 };
@@ -2239,6 +2615,8 @@ struct Review<'a> {
     candidates: &'a [Candidate],
     remaining: usize,
     next: Option<usize>,
+    check: Option<&'a crate::app::DirectRecordingCheck>,
+    can_check: bool,
 }
 
 fn review_card(
@@ -2255,6 +2633,8 @@ fn review_card(
         candidates,
         remaining,
         next,
+        check,
+        can_check,
     } = review;
     let Some((_, index)) = panel.review else {
         return;
@@ -2276,23 +2656,38 @@ fn review_card(
                 palette,
                 format!(
                     "{remaining} more {} review.",
-                    if remaining == 1 { "song needs" } else { "songs need" }
+                    if remaining == 1 {
+                        "song needs"
+                    } else {
+                        "songs need"
+                    }
                 ),
             );
         }
         let selected = track.selected.as_ref();
-        if let Some(current) = selected.filter(|current| !candidates.iter().any(|candidate| candidate.id == current.id)) {
+        if let Some(current) = selected.filter(|current| {
+            !candidates
+                .iter()
+                .any(|candidate| candidate.id == current.id)
+        }) {
             secondary(ui, palette, "Current match");
             secondary(ui, palette, candidate_text(current));
             if theme::pill_button(ui, palette, "Clear match", false).clicked() {
-                actions.push(Action::ResetLocalPlaylistMatch { playlist, track: index });
+                actions.push(Action::ResetLocalPlaylistMatch {
+                    playlist,
+                    track: index,
+                });
+                if let Some(request) = panel.recording_request.take() {
+                    actions.push(Action::CancelLocalPlaylistRecording(request));
+                }
+                panel.recording_link.clear();
                 panel.review = None;
             }
         } else if candidates.is_empty() {
             secondary(
                 ui,
                 palette,
-                "YouTube found nothing that looks like this song. Choose Find matches to search again later.",
+                "No suggestions for this song. Find matches to search, or check a link below.",
             );
         }
         for (candidate, choice) in candidates.iter().enumerate() {
@@ -2326,18 +2721,38 @@ fn review_card(
                                     playlist,
                                     track: index,
                                 });
+                                if let Some(request) = panel.recording_request.take() {
+                                    actions.push(Action::CancelLocalPlaylistRecording(request));
+                                }
+                                panel.recording_link.clear();
                             }
-                        } else if theme::pill_button(ui, palette, if selected.is_some() { "Switch to this recording" } else { "Use this recording" }, selected.is_none()).clicked() {
+                        } else if theme::pill_button(
+                            ui,
+                            palette,
+                            if selected.is_some() {
+                                "Switch to this recording"
+                            } else {
+                                "Use this recording"
+                            },
+                            selected.is_none(),
+                        )
+                        .clicked()
+                        {
                             actions.push(Action::SelectLocalPlaylistMatch {
                                 playlist,
                                 track: index,
                                 candidate,
                             });
+                            if let Some(request) = panel.recording_request.take() {
+                                actions.push(Action::CancelLocalPlaylistRecording(request));
+                            }
+                            panel.recording_link.clear();
                             if !panel.direct_review {
                                 panel.review = next.map(|next| (playlist, next));
                             }
                         }
-                        if theme::pill_button(ui, palette, "Preview on YouTube Music", false).clicked()
+                        if theme::pill_button(ui, palette, "Preview on YouTube Music", false)
+                            .clicked()
                             && let Some(url) = youtube_music_url(&choice.id)
                         {
                             actions.push(Action::OpenUrl(url));
@@ -2345,21 +2760,75 @@ fn review_card(
                     });
                 });
         }
-        ui.horizontal_wrapped(|ui| {
-            if let Some(next) = next
-                && theme::pill_button(ui, palette, "Skip for now", false).clicked()
-            {
-                panel.review = Some((playlist, next));
+        ui.separator();
+        secondary(
+            ui,
+            palette,
+            "Have a YouTube Music link? Check it before choosing the recording.",
+        );
+        let input = ui.add(
+            egui::TextEdit::singleline(&mut panel.recording_link)
+                .hint_text("https://music.youtube.com/watch?v=…")
+                .char_limit(2048)
+                .desired_width(f32::INFINITY),
+        );
+        if input.changed()
+            && let Some(request) = panel.recording_request.take()
+        {
+            actions.push(Action::CancelLocalPlaylistRecording(request));
+        }
+        let pending = panel
+            .recording_request
+            .and_then(|request| check.filter(|check| check.request == request));
+        let checking = pending.is_some_and(|check| check.result.is_none());
+        if ui
+            .add_enabled_ui(
+                can_check && !panel.recording_link.trim().is_empty() && !checking,
+                |ui| theme::pill_button(ui, palette, "Check link", false),
+            )
+            .inner
+            .clicked()
+        {
+            let request = rand::random();
+            panel.recording_request = Some(request);
+            actions.push(Action::CheckLocalPlaylistRecording {
+                playlist,
+                track: index,
+                request,
+                link: panel.recording_link.clone(),
+            });
+        }
+        if let Some(check) = pending {
+            match &check.result {
+                None => secondary(ui, palette, "Checking YouTube…"),
+                Some(Err(error)) => secondary(ui, palette, error),
+                Some(Ok(candidate)) => {
+                    secondary(ui, palette, candidate_text(candidate));
+                    secondary(
+                        ui,
+                        palette,
+                        "Check the title and uploader before saving. This is not Spotify audio.",
+                    );
+                    if theme::pill_button(ui, palette, "Use linked recording", true).clicked() {
+                        actions.push(Action::SaveLocalPlaylistRecording(check.request));
+                    }
+                }
             }
-            if !panel.direct_review && theme::pill_button(ui, palette, "Back to list", false).clicked() {
-                panel.review = None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let skip =
+                next.filter(|_| theme::pill_button(ui, palette, "Skip for now", false).clicked());
+            let back = !panel.direct_review
+                && theme::pill_button(ui, palette, "Back to list", false).clicked();
+            if skip.is_some() || back {
+                if let Some(request) = panel.recording_request.take() {
+                    actions.push(Action::CancelLocalPlaylistRecording(request));
+                }
+                panel.recording_link.clear();
+                panel.review = skip.map(|next| (playlist, next));
             }
         });
     });
-}
-
-fn track_playable(track: &LocalPlaylistTrack) -> bool {
-    track.selected.is_some() || !track.title.trim().is_empty() || track.spotify_id.is_some()
 }
 
 fn candidate_text(candidate: &Candidate) -> String {

@@ -25,11 +25,7 @@ Some boundaries are fixed:
   account and of the providers they configure. Oxidify does not promise
   anyone's approval, and Spotify Lossless and DRM circumvention remain out
   of scope.
-- Spotify tokens are never sent to alternate providers. Keep it that way;
-  changes that mix credentials between Spotify and third-party services
-  will be rejected.
-- Oxidify will not embed a browser engine, add telemetry, or introduce an
-  Oxidify-operated service.
+- Spotify tokens are never sent to alternate providers.
 
 Issues that are duplicates, outside these boundaries, or contain no
 actionable problem may be closed with a short explanation. That is scope
@@ -41,17 +37,13 @@ management, not a judgement on the person who opened them.
    are product features. Keep the UI thread free of network and disk waits.
 2. **Focused.** Prefer a complete, coherent workflow over a collection of
    settings, modes, and speculative features.
-3. **Honest integrations.** Use Spotify's Web API and librespot for what
-   they support, and label alternate audio as what it is. Do not scrape,
-   impersonate capabilities, bypass technical protections, or silently
-   replace one service with another.
-4. **Cross-platform by default.** Linux, macOS, and Windows are supported
+3. **Cross-platform by default.** Linux, macOS, and Windows are supported
    products. Platform-specific code must be isolated and the other targets
    must keep compiling.
-5. **Small dependency surface.** Reuse the standard library and existing
+4. **Small dependency surface.** Reuse the standard library and existing
    crates where practical. A new dependency needs a concrete benefit worth
    its build time, binary size, maintenance, and security cost.
-6. **Visible failure, private data.** Errors should be actionable, rate limits
+5. **Visible failure, private data.** Errors should be actionable, rate limits
    should be respected, and credentials must never appear in logs. Network
    behaviour belongs in the documentation.
 

@@ -15,12 +15,15 @@ Oxidify follows each platform's conventions. On Linux:
 | Saved shared sign-in from an older version | `~/.local/state/oxidify/shared_web_api_token.json` | Yes, you may need to sign in with your own app |
 | Personal Web API sign-in | `~/.local/state/oxidify/personal_web_api_token.json` | Yes, you may need to sign in again |
 | Playback credential | `~/.local/state/oxidify/credentials/` | Yes, you approve playback again |
+| Spotify web import sign-in | `~/.local/state/oxidify/credentials/spotify-web-session` | Yes, sign in again to import through the web player |
+| Temporary Spotify sign-in profiles | `~/.local/state/oxidify/credentials/.spotify-import-*/` | After the sign-in window closes |
 | Last playback volume | `~/.local/state/oxidify/volume/` | Yes |
 | Proxy password | `~/.local/state/oxidify/credentials/proxy-password` | Yes, you type it again |
 | YouTube cookies for yt-dlp (optional, youtube.com entries only) | `~/.local/state/oxidify/credentials/youtube-cookies.txt` | Yes, you add them again |
 | Per-run copies of those cookies (owner-only, emptied when alternate playback starts) | `~/.local/state/oxidify/credentials/youtube-cookies-scratch/` | Always |
 | Last session | `~/.local/state/oxidify/session.json` | Yes |
 | Audio cache | `~/.cache/oxidify/audio/` | Always |
+| Spotify web import query identifiers | `~/.cache/oxidify/spotify-web-queries.json` | Always |
 | Artwork cache (trimmed to 256 MiB at each start, oldest first) | `~/.cache/oxidify/art/` | Always |
 | Lyrics cache | `~/.cache/oxidify/lyrics/` | Always |
 | Account-tagged Top songs cache (six-hour lifetime, at most 1 MiB) | `~/.cache/oxidify/top-tracks.json` | Always |
@@ -34,7 +37,7 @@ Oxidify follows each platform's conventions. On Linux:
 
 Clearing caches never signs you out; credentials live in *state*, not
 *cache*. Web API token files are written with owner-only permissions.
-Signing out from Settings deletes both Web API grants and the separate
+Signing out from Settings deletes both Web API grants, the Spotify web import sign-in, and the separate
 playback credential. The proxy password and YouTube cookies stay until you
 remove them in Settings.
 

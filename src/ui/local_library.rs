@@ -4,22 +4,78 @@ use crate::theme::{self, Icon};
 
 use super::widgets;
 
+fn spotify_import_label(app: &App) -> &'static str {
+    if app.offline {
+        "Spotify import offline"
+    } else if app.is_connected() && app.user_id().is_some() {
+        "Import using developer app"
+    } else {
+        "Connect developer app to import"
+    }
+}
+
 pub(super) fn import_button(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let response =
-        theme::soft_button(ui, &palette, None, "Import", false).on_hover_text("Import a playlist");
-    egui::Popup::menu(&response)
+    let label = "Import playlists";
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::medium(13.0), palette.text)
+        .size()
+        .x;
+    let response = if ui.available_width() >= label_width + 24.0 {
+        theme::soft_button(ui, &palette, None, label, false).on_hover_text(label)
+    } else {
+        theme::icon_button(
+            ui,
+            Icon::ListPlus,
+            18.0,
+            palette.secondary,
+            palette.text,
+            label,
+        )
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    import_menu(app, &response);
+}
+
+fn import_menu(app: &mut App, response: &egui::Response) {
+    let palette = app.palette;
+    egui::Popup::menu(response)
         .frame(widgets::menu_frame(&palette))
         .show(|ui| {
-            ui.set_min_width(188.0);
-            if widgets::menu_item(ui, &palette, None, "From Spotify") {
+            ui.set_width(244.0);
+            if widgets::menu_item_enabled(
+                ui,
+                &palette,
+                None,
+                spotify_import_label(app),
+                !app.offline,
+            ) {
                 app.actions.push(Action::OpenSpotifyPlaylistPicker);
             }
-            if widgets::menu_item(ui, &palette, None, "From a Spotify data export") {
+            if widgets::menu_item_enabled(
+                ui,
+                &palette,
+                None,
+                "Import with Spotify web sign-in",
+                !app.offline,
+            ) {
+                app.actions.push(Action::OpenSpotifyWebPlaylistPicker);
+            }
+            if widgets::menu_item_enabled(
+                ui,
+                &palette,
+                None,
+                "From a Spotify export file",
+                !app.offline,
+            ) {
+                app.actions.push(Action::ChooseSpotifyExportFile);
+            }
+            if widgets::menu_item(ui, &palette, None, "Paste Spotify export data") {
                 super::local_playlists::open_spotify_export(ui.ctx());
             }
             if widgets::menu_item(ui, &palette, None, "Paste track list") {
-                super::local_playlists::open_paste(ui.ctx());
+                super::local_playlists::open_library_paste(ui.ctx());
             }
         });
 }

@@ -44,17 +44,25 @@ no playback request to Spotify.
 
 ## Local playlist matching
 
-**Import from Spotify** uses your signed-in Spotify Web API session to
+**Import with Spotify web sign-in** opens a separate embedded Spotify sign-in window. After sign-in, Oxidify reads the Spotify web player's library and playlist interfaces, including Liked Songs. These interfaces are not the public Web API and may change or stop working without notice. The web import is separate from the developer-app connection and playback approval. Outside the webview, Oxidify sends the sign-in cookie only to `open.spotify.com` to obtain a web access token; it also requests a client token and uses the access token with Spotify's API and partner API. The access token stays in memory and is renewed using the cookie when needed; it is not the developer-app grant. Oxidify downloads the current web-player script and chunks from Spotify's CDN to find authentication details and playlist query identifiers. These HTTP requests follow the configured proxy, with redirects disabled. The sign-in webview is separate: system proxy settings are supported, but proxy **off** and authenticated manual proxies are unsupported. An unauthenticated HTTP or SOCKS5 manual proxy can be configured; on macOS it requires macOS 14 or newer and verification that proxy failover is disabled. Change the proxy and restart Oxidify if sign-in cannot use the current setting.
+
+The temporary webview profile is created under the credentials directory. Oxidify attempts to remove it after sign-in or cancellation and reports a cleanup failure, but a crash, interruption, or removal failure can leave profile data behind. Windows may retry cleanup while the app runs; cleanup is not guaranteed. On macOS the webview uses an ephemeral data store. The verified web sign-in cookie is saved separately in `credentials/spotify-web-session`. If restoring it fails, choosing sign-in opens a fresh window; the saved cookie is kept until the new sign-in succeeds. Signing out of Spotify import retires the active session and attempts to remove the saved cookie. If removal fails, Oxidify reports the failure and the saved sign-in may return after restart. Check the credentials directory permissions and delete `spotify-web-session` manually. No Spotify credentials are sent to alternate providers.
+
+**Import from Spotify** through a developer app uses your signed-in Spotify Web API session to
 list playlists and read the songs in the playlist you select. The local
 copy stores the name, tracks, and source playlist and account IDs in
 `settings.json`, along with the cover URL when Spotify provides one.
+If the web-player library interface is unavailable or returns an empty list, Oxidify also tries Spotify's Web API using the web access token. Unavailable library entries are skipped and logged; incomplete library pages fail rather than appearing as a complete list. For unversioned libraries and Liked Songs, Oxidify reads pages again and compares their ordered identities; entries without a usable identity can limit library order verification. The library listing is read-only, and a selected playlist is checked separately before it is saved. Playlist imports check revisions or snapshots across pages. These checks detect some changes during import, not every possible concurrent change. Incomplete or inconsistent pages, and missing, unavailable, restricted, or malformed song rows, fail instead of replacing a saved copy. Known podcasts and local files are skipped. Signing out of web import
+also discards responses still on their way from that session.
 Spotify cover URLs can expire; a custom cover does not depend on them.
 **Refresh from Spotify** uses those IDs to update the copy when connected
-through the same account’s Spotify developer app. It uses the cover in the
-current library listing, if available. Spotify grants stay in
-the credentials directory. The signed-out copy and data export import
-read the clipboard locally. They make no Spotify Web API request and
-store no Spotify account ID.
+through the same account’s Spotify developer app or web import session. Both routes use the cover in the
+current library listing, if available, and retain the saved cover when it is not. Web import accepts cover URLs only from HTTPS subdomains of `scdn.co`, `spotifycdn.com`, or `spotifycdn.net`. Artwork requests carry no Spotify credentials. Spotify grants stay in
+the credentials directory. Pasting a track list or an export reads the
+clipboard locally and stores no Spotify account ID. Track links can trigger
+metadata requests after the list is saved. **Settings → About → Back to
+onboarding** reopens these options without signing out. A Spotify export
+file is read locally; Oxidify makes no Spotify request for it.
 
 **Find matches** searches YouTube with song titles, artists, and durations
 when known; after a Spotify import it starts on its own. Searches run three
@@ -62,12 +70,24 @@ at a time through the same resolver alternate playback uses, with yt-dlp as
 a fallback and the match memory in between, and a search YouTube refuses is
 retried on up to two further passes with pauses; songs still refused are
 reported as not searched rather than not found. Results are
-ranked by title, artist and length, and a recording is selected only when
-the title matches, an artist is credited, the length is close, and it is
+ranked by title, artist and length, and a recording is selected automatically
+only when the title matches, an artist is credited, the length is close, and it is
 not a cover, live take, remix or karaoke version the Spotify title did not
-ask for. Everything else is left for review or reported as not found. For pasted Spotify track links where the title is unknown,
-Oxidify gets it from Spotify's public oEmbed endpoint. Searches use
-public metadata without account credentials. Selected matches are saved
+ask for. Everything else is left for review or reported as not found. Pasted
+Spotify track links start a lookup after saving. In Your Library the app
+shows returned song details before the recording search finishes. Oxidify
+uses the signed-in
+Spotify Web API catalog for missing titles, artists and durations, with
+one request per distinct track ID in the lookup. When available, Spotify's
+public oEmbed endpoint can supply a missing title without signing in.
+For pasted tracks in Your Library, the title comparison ignores a fixed
+set of quality, remaster and video labels, but not different performances
+such as live takes or remixes. With only a title, the new matcher needs
+an artist-channel signal or agreeing uploads before choosing a recording.
+Bulk approval considers eligible candidates from the current results; it
+doesn't run another search or replace saved choices.
+You can also paste a YouTube Music or YouTube video link in a song's recording review. Oxidify sends the canonical video link to YouTube's public oEmbed endpoint to check the video and retrieve its title and uploader; you decide whether it is the right recording. This does not guarantee playback availability. If that chosen video cannot be played, Oxidify reports the failure instead of searching for a different recording. If the playlist changes during review, reopen the song and check the link again. No Spotify credentials are sent with this request.
+YouTube searches use song metadata, never Spotify account credentials. Selected matches are saved
 with the playlist, and opening them hands a YouTube Music link to the
 default browser. **Play** starts the playlist in Oxidify itself: in
 alternate local audio, saved matches stream on this computer through the
@@ -148,7 +168,10 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   stream URLs, and never a Spotify token. A local yt-dlp process (the official
   pinned build extracted on this computer, or a strictly newer one you
   installed) resolves the audio URL, racing Piped when one is set, and
-  searches when the others find no match. Spotify tokens are never sent to an
+  searches when the others find no sufficiently close match, except when the
+  native YouTube search reports a rate limit; Oxidify does not retry that search
+  through yt-dlp. Native search skips results without a usable duration, which
+  can include live or upcoming videos. Spotify tokens are never sent to an
   alternate provider. yt-dlp is never downloaded at runtime. Its YouTube
   extractor can run Deno 2.3 or later from your PATH. Oxidify disables Deno's
   update check and telemetry for that process. YouTube cookies
@@ -212,7 +235,7 @@ local-network traffic and never goes through a proxy.
 
 ## Proxies
 
-Outbound traffic follows one proxy setting. `system` (the default) leaves
+Most outbound traffic follows one proxy setting; the web sign-in window has the restrictions described above. `system` (the default) leaves
 routing to environment variables and the platform; `off` connects directly
 no matter what the environment says; `http` and `socks5` route traffic
 through one configured proxy. The Web API client signs in to that proxy

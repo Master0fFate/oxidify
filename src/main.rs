@@ -22,6 +22,9 @@ struct Cli {
     #[arg(short, long)]
     verbose: bool,
 
+    #[arg(long, hide = true, value_name = "DIR")]
+    login_spotify: Option<std::path::PathBuf>,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -314,6 +317,10 @@ fn main() -> eframe::Result<()> {
     // instance and exit before touching the log file it is writing to.
     if let Some(control) = cli.control {
         std::process::exit(run_control(control));
+    }
+    if let Some(profile_dir) = cli.login_spotify {
+        oxidify::web_player::sign_in::child_main(profile_dir);
+        return Ok(());
     }
     let default_filter = if cli.verbose {
         "info,librespot=info,oxidify=debug"

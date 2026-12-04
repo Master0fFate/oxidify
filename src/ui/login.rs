@@ -3,7 +3,7 @@
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Response, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
-use crate::backend::AuthStatus;
+use crate::backend::{AuthStatus, WebSession};
 use crate::model::Action;
 use crate::theme::{self, Palette};
 
@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
                             let card_width = ui.available_width().min(448.0);
                             let waiting = matches!(app.auth, AuthStatus::WaitingForBrowser { .. });
                             let expected_height = match (
-                                app.spotify_playlist_import_pending,
+                                app.spotify_playlist_import_pending || app.show_onboarding,
                                 connecting || waiting,
                             ) {
                                 (true, true) => 420.0,
@@ -102,7 +102,12 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
         ui.add_space(6.0);
         theme::text(ui, "Oxidify", theme::bold(25.0), theme::BRAND_WORDMARK);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if secondary_button(ui, "Back to Your Library").clicked() {
+            let back_label = if app.show_onboarding {
+                "Back to Settings"
+            } else {
+                "Back to Your Library"
+            };
+            if secondary_button(ui, back_label).clicked() {
                 app.actions.push(Action::OpenLocalLibrary);
             }
         });
@@ -110,8 +115,10 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
     ui.add_space(10.0);
 
     let importing = app.spotify_playlist_import_pending;
-    if importing {
-        import_options(ui, &palette, &mut app.actions);
+    import_options(ui, &palette, &app.spotify_web, &mut app.actions, !importing);
+    if app.show_onboarding && app.is_connected() && app.user.is_some() {
+        paragraph(ui, &palette, "You’re already connected to Spotify.");
+        return;
     }
 
     match &app.auth {
@@ -128,7 +135,7 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
             if importing {
                 theme::text(
                     ui,
-                    "Connect to choose a playlist",
+                    "Connect a developer app",
                     theme::semibold(16.0),
                     palette.text,
                 );
@@ -146,21 +153,57 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
     }
 }
 
-fn import_options(ui: &mut egui::Ui, palette: &Palette, actions: &mut Vec<Action>) {
+fn import_options(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    web: &WebSession,
+    actions: &mut Vec<Action>,
+    onboarding: bool,
+) {
     theme::text(ui, "Import from Spotify", theme::bold(22.0), palette.text);
+    match web {
+        WebSession::WaitingForSignIn | WebSession::Connecting => {
+            progress(ui, palette, "Connecting Spotify import…");
+            if secondary_button(ui, "Cancel Spotify import sign-in").clicked() {
+                actions.push(Action::SpotifyWebCancelSignIn);
+            }
+        }
+        WebSession::SignedIn { name, .. } => {
+            paragraph(ui, palette, &format!("Spotify import signed in as {name}."));
+            if secondary_button(ui, "Choose Spotify playlists").clicked() {
+                actions.push(Action::OpenSpotifyWebPlaylistPicker);
+            }
+            if secondary_button(ui, "Sign out of Spotify import").clicked() {
+                actions.push(Action::SpotifyWebSignOut);
+            }
+        }
+        status => {
+            if let WebSession::Failed(error) = status {
+                wrapped(ui, error, theme::regular(14.0), palette.danger);
+            }
+            if secondary_button(ui, "Sign in to import Spotify playlists").clicked() {
+                actions.push(Action::OpenSpotifyWebPlaylistPicker);
+                actions.push(Action::SpotifyWebSignIn);
+            }
+        }
+    }
     paragraph(
         ui,
         palette,
-        "Import without connecting your Spotify account.",
+        "Import a Playlist JSON file from your Spotify account data download, or copy song links from Spotify. Neither requires connecting your account to Oxidify.",
     );
     ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, "Choose Spotify export file").clicked() {
+            actions.push(Action::OpenLocalLibrary);
+            actions.push(Action::ChooseSpotifyExportFile);
+        }
         if secondary_button(ui, "Paste track list").clicked() {
             actions.push(Action::OpenLocalLibrary);
-            super::local_playlists::open_paste(ui.ctx());
-        }
-        if secondary_button(ui, "Use a Spotify data export").clicked() {
-            actions.push(Action::OpenLocalLibrary);
-            super::local_playlists::open_spotify_export(ui.ctx());
+            if onboarding {
+                super::local_playlists::open_library_paste(ui.ctx());
+            } else {
+                super::local_playlists::open_paste(ui.ctx());
+            }
         }
     });
     ui.separator();

@@ -104,39 +104,51 @@ coverage. Typing again cancels any search still on its way.
 
 ## Local playlists
 
-Choose **Import** in **Your Library**. **From Spotify** opens the picker
-when you're connected through an authorized Spotify developer app. Choose **Import** next to a playlist to save up to 5,000
-songs; podcasts and local files are skipped.
+In **Your Library**, choose **Import playlists → Import using developer app**
+to open the picker. If you're signed out, choose **Connect developer app to
+import** to connect through an authorized Spotify developer app and then open
+the picker. Spotify
+requires the app owner to have active Premium. If
+Spotify does not grant API access, use one of the no-sign-in options below.
+Choose **Import** next to a playlist to save up to 5,000 songs; podcasts
+and local files are skipped.
 
 The saved copy opens in the main playlist view and stays on this device.
 Find it again under **Your Library**, marked **Imported**, or search for
 it by name. Home, Your Library and the player bar are available without
 signing in. **Connect Spotify** in the account control is optional.
 
-There are two ways to import without signing in:
+Open **Import playlists** in **Your Library** and choose **Import with Spotify web sign-in** to sign in in a separate Spotify window and copy a playlist or Liked Songs. Known podcasts and local files are skipped. If Spotify returns missing, unavailable, restricted, or malformed song data, the import fails and a saved copy is not replaced; try again or check the playlist in Spotify. This uses Spotify's web-player interfaces, which can change or stop working without notice. It is separate from the developer-app connection and does not enable Spotify playback. The sign-in window does not support proxy **off** or authenticated manual proxies. An unauthenticated HTTP or SOCKS5 proxy can be configured; on macOS it requires macOS 14 or newer and successful proxy verification. Change the proxy and restart if needed. Oxidify attempts to remove the temporary sign-in profile, but a crash, interruption, or cleanup failure can leave it on disk. [How web import connects]({{ "/how-it-connects/" | relative_url }}#local-playlist-matching).
+
+The same menu also has ways to import without signing in:
 
 - In Spotify desktop, open a playlist and select a song. Press **Ctrl+A**
   and **Ctrl+C** (**Cmd+A** and **Cmd+C** on Mac) to copy the songs. In
   Oxidify, choose **Paste track list**, paste the copied links together, and
-  choose **Save playlist**. You can save up to 5,000 songs at once, in their
-  pasted order. If you leave the name blank, the copy is saved as **Spotify
+  choose **Save playlist**. In Your Library, the dialog flags invalid lines;
+  fix them or choose **Save valid tracks** to leave them out. You can save
+  up to 5,000 songs at once, in their pasted order. If you leave the name blank, the copy is saved as **Spotify
   playlist**. You can also name a playlist and enter one artist and song per
   line, such as **Daft Punk - One More Time**. A playlist share link needs
   Spotify Web API access to load its songs.
-- Choose **From a Spotify data export** and download **Account data** from your
-  [Spotify privacy settings](https://www.spotify.com/account/privacy/).
-  Open a playlist JSON file from the download in a text editor, copy its
-  contents, and choose **Paste playlist data**. Oxidify saves the song
-  playlists in the file with their names and track order. The whole file
-  must fit within 4 MiB, 5,000 songs per playlist, and 50 saved playlists
-  total. Repeat for any additional playlist files.
+- Choose **From a Spotify export file** and download **Account data** from
+  your [Spotify privacy settings](https://www.spotify.com/account/privacy/).
+  Pick a Playlist JSON file from the download; Oxidify saves the song
+  playlists in it with their names and track order. The paste screen also
+  offers **Choose Playlist JSON file**. To paste the contents instead,
+  choose **Paste Spotify export data**, then **Paste playlist data** and
+  **Import playlists**. The whole file must fit within 4 MiB,
+  5,000 songs per playlist, and 50 saved playlists total. Repeat for any
+  additional playlist files.
 
 Oxidify searches YouTube for every song as soon as a Spotify import
 finishes, and again whenever you choose **Find matches**. A progress bar and
 a count show how far the search has got. Each song lands in one of four
-groups. **Matched** means a result has the song's title, one of its artists,
-a close length, and is not a cover, live take, remix or karaoke version the
-Spotify title didn't ask for; it is selected for you. **Needs review** means
+groups. **Matched** means a recording is saved. The matcher used for
+pasted tracks ignores labels such as **HD**, **Official Video**, and
+**2024 Remaster** when checking titles, but keeps live, acoustic, remix,
+cover, and karaoke versions distinct. It checks artist credits and any
+known length. **Needs review** means
 YouTube has likely candidates but none is certain. **Not found** means
 nothing relevant came back. **Not searched** means YouTube was too busy to
 answer; Oxidify retries those a few times with pauses and the rest are
@@ -144,11 +156,31 @@ searched again the next time you choose **Find matches**. Open **Recordings**
 to see saved matches and songs that need attention, or click **Choose recording** next to a song to
 open its suggestions directly. Choose **Use this recording** to save one or
 **Skip for now** to return later. Choose **View recording** to check or
-replace a saved match. When Oxidify only knows the title, nothing is
-selected for you.
+replace a saved match. Spotify track links pasted from **Your Library**
+show titles as Spotify returns them, without waiting for the recording search.
+If an older import still shows **Spotify track**, use
+**Recordings → Find matches** to retry. When Spotify supplies only the
+title, automatic selection needs an artist-channel signal or agreement
+between separate uploads; unclear artist or duration conflicts stay in
+review. For a missing song, choose **Add recording**, paste a YouTube Music
+or YouTube video link, then choose **Check link**. YouTube returns the title
+and uploader; check them before choosing **Use linked recording**. This checks
+that YouTube recognizes the video, not that it is the right song or will play.
+If the linked video cannot play, Oxidify reports the error rather than choosing a
+replacement. If the playlist changes during review, reopen the song and check
+the link again.
+Choose a recording manually or use **Use suggested recordings →
+Save suggested recordings** to save eligible candidates in one step. A
+suggestion is still not verified Spotify metadata. Existing choices stay
+unchanged.
 
-Use the playlist’s **More** menu to rename it, add songs, or remove the
-saved copy. Use each song’s menu to move it up or down or remove it.
+Right-click an imported playlist in **Your Library** to play it, use
+**Add to queue**, find matches, or **Remove from this device**. Removing
+it does not delete the original on Spotify. The queue takes up to 200
+playable songs at a time in alternate local audio, or 50 Spotify tracks
+with Spotify Connect. If Spotify stops a queue request partway through,
+check the queue before retrying. Use the playlist’s **More** menu to rename
+it or add songs. Use each song’s menu to move it up or down or remove it.
 **Add tracks** accepts one artist and title per line or Spotify track links,
 up to 5,000 songs. In a match's review, **Clear match** drops a selected
 recording so **Find matches** can search for it again.
@@ -168,6 +200,11 @@ other playlists that use the same picture keep it. With Spotify Connect,
 songs that have a Spotify link play on your Spotify device; songs without
 one play in alternate local audio mode.
 
+Imports through a Spotify developer app or web sign-in use the Spotify
+playlist cover from the library listing when one is available. Web import
+accepts only HTTPS covers on Spotify CDN subdomains. If a refresh cannot find
+an accepted cover there, the saved Spotify cover is kept.
+
 Use the pencil on the playlist cover to choose a JPG, PNG, WebP or BMP
 file. Oxidify saves a square copy on this device and shows it on the playlist
 page and in Your Library. **Remove custom cover** in the **More** menu
@@ -180,8 +217,8 @@ doesn't replace existing matches or change the song list. Use
 **Recordings** to review uncertain results.
 
 Choose **Refresh from Spotify** (under **More**) to update an imported
-playlist while connected through the same account's Spotify developer app.
-For a pasted playlist, choose **Replace tracks** and paste the updated
+playlist while connected through the same account's Spotify developer app or
+web import session. For a pasted playlist, choose **Replace tracks** and paste the updated
 list. Oxidify preserves track order and keeps selected matches for songs
 still in the list.
 

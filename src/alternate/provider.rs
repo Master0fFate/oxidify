@@ -21,7 +21,7 @@ use super::piped::PipedClient;
 use super::streams::{AudioStream, select_audio_stream};
 use super::ytdlp::YtDlp;
 
-const NATIVE_SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
+const NATIVE_SEARCH_TIMEOUT: Duration = Duration::from_secs(9);
 const PIPED_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(7);
 const YTDLP_FALLBACK_TIMEOUT: Duration = Duration::from_secs(18);
@@ -428,7 +428,7 @@ impl Resolver {
         tasks.spawn(async move {
             (
                 ProviderKind::NativeYoutube,
-                timed_search(NATIVE_SEARCH_TIMEOUT, native.search(&native_query)).await,
+                timed_search(NATIVE_SEARCH_TIMEOUT, native.search(native_query)).await,
             )
         });
         if let Some(piped) = self.piped.clone() {
@@ -446,6 +446,10 @@ impl Resolver {
         let mut candidates = race.candidates;
         let mut answered = race.answered;
         let mut complete = race.complete;
+
+        if race.native_rate_limited {
+            return Err(anyhow!("YouTube search rate limited"));
+        }
 
         if rank_candidates(query, &candidates, min_score).is_none()
             && let Some(ytdlp) = &self.ytdlp
@@ -603,9 +607,10 @@ struct SearchRace {
     candidates: Vec<Candidate>,
     answered: bool,
     complete: bool,
+    native_rate_limited: bool,
 }
 
-type SearchTaskResult = (ProviderKind, Result<Vec<Candidate>, String>);
+type SearchTaskResult = (ProviderKind, Result<Vec<Candidate>>);
 
 async fn collect_search_results(
     tasks: &mut JoinSet<SearchTaskResult>,
@@ -615,7 +620,17 @@ async fn collect_search_results(
     let mut candidates = Vec::new();
     let mut answered = false;
     let mut complete = true;
-    while let Some(joined) = tasks.join_next().await {
+    let mut native_rate_limited = false;
+    let mut strong_match = false;
+    loop {
+        let joined = if strong_match {
+            tasks.try_join_next()
+        } else {
+            tasks.join_next().await
+        };
+        let Some(joined) = joined else {
+            break;
+        };
         match joined {
             Ok((provider, Ok(items))) => {
                 answered = true;
@@ -624,19 +639,16 @@ async fn collect_search_results(
                 } else {
                     candidates.extend(items);
                     deduplicate(&mut candidates);
-                    if rank_candidates(query, &candidates, strong_score).is_some() {
-                        while let Some(Ok((_provider, Ok(items)))) = tasks.try_join_next() {
-                            candidates.extend(items);
-                        }
-                        complete &= tasks.is_empty();
-                        tasks.abort_all();
-                        deduplicate(&mut candidates);
-                        break;
-                    }
+                    strong_match |= rank_candidates(query, &candidates, strong_score).is_some();
                 }
             }
             Ok((provider, Err(error))) => {
                 complete = false;
+                native_rate_limited |= provider == ProviderKind::NativeYoutube
+                    && error
+                        .downcast_ref::<reqwest::Error>()
+                        .and_then(|error| error.status())
+                        == Some(reqwest::StatusCode::TOO_MANY_REQUESTS);
                 log::warn!("{provider:?} search failed: {error}");
             }
             Err(error) => {
@@ -647,21 +659,23 @@ async fn collect_search_results(
             }
         }
     }
+    complete &= tasks.is_empty();
+    tasks.abort_all();
     SearchRace {
         candidates,
         answered,
         complete,
+        native_rate_limited,
     }
 }
 
-async fn timed_search<F>(timeout: Duration, future: F) -> Result<Vec<Candidate>, String>
+async fn timed_search<F>(timeout: Duration, future: F) -> Result<Vec<Candidate>>
 where
     F: Future<Output = anyhow::Result<Vec<Candidate>>>,
 {
     tokio::time::timeout(timeout, future)
         .await
-        .map_err(|_| "provider timed out".to_string())?
-        .map_err(|error| error.to_string())
+        .map_err(|_| anyhow!("provider timed out"))?
 }
 
 fn playable_lookup(streams: Vec<AudioStream>, provider: ProviderKind) -> Option<StreamLookup> {

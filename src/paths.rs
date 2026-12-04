@@ -205,6 +205,10 @@ impl AppDirs {
         self.credentials_dir().join("youtube-cookies.txt")
     }
 
+    pub fn spotify_web_session_file(&self) -> PathBuf {
+        self.credentials_dir().join("spotify-web-session")
+    }
+
     pub fn volume_dir(&self) -> PathBuf {
         self.state.join("volume")
     }

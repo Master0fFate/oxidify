@@ -147,6 +147,7 @@ pub struct LocalTrack {
     pub is_episode: bool,
     /// A recording chosen for this track: play it instead of searching.
     pub video_id: Option<String>,
+    pub selected_direct: bool,
 }
 
 impl LocalTrack {
@@ -240,6 +241,7 @@ pub enum PlayerCommand {
     Activate,
     Stop,
     AddToQueue(LocalTrack),
+    AddManyToQueue(Vec<LocalTrack>),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -460,7 +462,7 @@ impl Engine {
             },
             PlayerCommand::Activate => spirc.activate()?,
             PlayerCommand::Stop => spirc.pause()?,
-            PlayerCommand::AddToQueue(_) => {
+            PlayerCommand::AddToQueue(_) | PlayerCommand::AddManyToQueue(_) => {
                 // Queue adds for Spotify Connect go through the Web API.
             }
             PlayerCommand::Load(spec) => {
@@ -797,6 +799,7 @@ fn local_track(item: &AudioItem) -> LocalTrack {
         duration_ms: item.duration_ms,
         is_episode,
         video_id: None,
+        selected_direct: false,
     }
 }
 

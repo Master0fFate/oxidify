@@ -1,15 +1,17 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::alternate::Candidate;
+use crate::alternate::{Candidate, TrackQuery};
 use crate::api::models::Track;
 
 pub(crate) const MAX_TRACKS: usize = 5_000;
 pub(crate) const MAX_PLAYLISTS: usize = 50;
 pub(crate) const LIKED_SONGS_ID: &str = "collection";
 const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SPOTIFY_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SPOTIFY_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) type RecordingOptions = Vec<Option<Vec<Candidate>>>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalPlaylist {
@@ -38,15 +40,78 @@ pub struct LocalPlaylistTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u32>,
     pub selected: Option<Candidate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected_direct: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub played_cover: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct LocalTrackMetadata {
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration_ms: Option<u32>,
+}
+
+impl From<Track> for LocalTrackMetadata {
+    fn from(track: Track) -> Self {
+        Self {
+            title: track.name,
+            artist: track
+                .artists
+                .into_iter()
+                .map(|artist| artist.name)
+                .find(|name| !name.trim().is_empty()),
+            duration_ms: (track.duration_ms > 0).then_some(track.duration_ms),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum LocalTrackLookupFailure {
+    Unavailable,
+    Temporary,
+    RateLimited,
+    QuotaExhausted,
+    SignInChanged,
+}
+
+impl LocalTrackLookupFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable => {
+                "Spotify didn’t share this song’s details. Check the link or choose Find matches to retry."
+            }
+            Self::Temporary => {
+                "Couldn’t load song details from Spotify. Choose Find matches to retry."
+            }
+            Self::RateLimited => {
+                "Spotify is getting too many requests. Wait and choose Find matches to retry."
+            }
+            Self::QuotaExhausted => {
+                "Spotify’s app quota is exhausted. Choose Find matches after Spotify resets it."
+            }
+            Self::SignInChanged => "Spotify access changed. Choose Find matches to retry.",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LocalTrackMatches {
-    pub title: Option<String>,
-    pub candidates: Vec<Candidate>,
-    pub selected: Option<Candidate>,
+    pub index: usize,
+    pub metadata: Option<LocalTrackMetadata>,
+    pub from_catalog: bool,
+    pub search: LocalTrackSearch,
+}
+
+#[derive(Debug)]
+pub enum LocalTrackSearch {
+    Found {
+        candidates: Vec<Candidate>,
+        selected: Option<Candidate>,
+    },
+    SpotifyFailed(LocalTrackLookupFailure),
+    YoutubeFailed,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +209,7 @@ fn exported_tracks(
             artist: track.artist_name.filter(|name| !name.trim().is_empty()),
             spotify_id,
             duration_ms: None,
+            selected_direct: false,
             selected: None,
             played_cover: None,
         });
@@ -157,6 +223,60 @@ fn clipboard_track_lines(text: &str) -> impl Iterator<Item = &str> {
 
 pub(crate) fn clipboard_track_count(text: &str) -> usize {
     clipboard_track_lines(text).count()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LibraryTrackList {
+    pub valid_count: usize,
+    pub invalid_count: usize,
+    pub first_invalid: Option<(usize, String)>,
+    pub needs_name: bool,
+    pub valid_text: String,
+}
+
+pub(crate) fn validate_library_track_list(text: &str) -> Result<LibraryTrackList, String> {
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        return Err("The pasted track list is too large.".into());
+    }
+    let mut list = LibraryTrackList::default();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parsed = if line.starts_with("open.spotify.com/") {
+            Err("Use the full Spotify track link starting with https://.".into())
+        } else if line.ends_with(" -") || line.ends_with(" —") {
+            Err("Enter a song title after the artist.".into())
+        } else {
+            LocalPlaylistTrack::from_line(line)
+        };
+        match parsed {
+            Ok(track) => {
+                if list.valid_count == MAX_TRACKS {
+                    return Err(format!("Paste up to {MAX_TRACKS} tracks per playlist."));
+                }
+                if list.valid_count != 0 {
+                    list.valid_text.push('\n');
+                }
+                list.valid_count += 1;
+                list.needs_name |= track.spotify_id.is_none();
+                list.valid_text.push_str(line);
+            }
+            Err(error) => {
+                list.invalid_count += 1;
+                list.first_invalid.get_or_insert_with(|| {
+                    let error = if spotify_item_id(line, "playlist").is_some() {
+                        "This is a playlist link. Copy its individual song links or import your Spotify data.".into()
+                    } else {
+                        error
+                    };
+                    (index + 1, error)
+                });
+            }
+        }
+    }
+    Ok(list)
 }
 
 impl LocalPlaylist {
@@ -235,20 +355,56 @@ impl LocalPlaylist {
         matches.next().is_none().then_some(index)
     }
 
-    pub fn reuse_matches(&mut self, previous: &Self) {
+    pub(crate) fn reuse_spotify_metadata(&mut self, previous: &[LocalPlaylistTrack]) {
+        let mut known = HashMap::<&str, &LocalPlaylistTrack>::new();
+        for track in previous {
+            if let Some(id) = track.spotify_id.as_deref()
+                && !track.title.trim().is_empty()
+            {
+                let source = known.entry(id).or_insert(track);
+                if source.spotify_lookup_id().is_some() && track.spotify_lookup_id().is_none() {
+                    *source = track;
+                }
+            }
+        }
+        for track in &mut self.tracks {
+            if let Some(source) = track.spotify_id.as_deref().and_then(|id| known.get(id)) {
+                track.fill_metadata(&source.title, source.artist.as_deref(), source.duration_ms);
+            }
+        }
+    }
+
+    pub fn reuse_matches(&mut self, previous: &Self) -> bool {
         let mut tracks: HashMap<_, VecDeque<_>> = HashMap::new();
+        let mut counts = HashMap::new();
         for track in &previous.tracks {
             tracks.entry(track.key()).or_default().push_back(track);
         }
+        for track in &self.tracks {
+            *counts.entry(track.key()).or_insert(0usize) += 1;
+        }
+        let ambiguous: HashSet<_> = tracks
+            .iter()
+            .filter(|(key, rows)| {
+                rows.iter()
+                    .any(|row| row.selected_direct && row.selected.is_some())
+                    && (rows.len() > 1 || counts.get(*key).copied().unwrap_or(0) > 1)
+                    && counts.contains_key(*key)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
         for track in &mut self.tracks {
-            if let Some(old) = tracks.get_mut(&track.key()).and_then(VecDeque::pop_front) {
-                if track.title.is_empty() {
-                    track.title.clone_from(&old.title);
+            let key = track.key();
+            if let Some(old) = tracks.get_mut(&key).and_then(VecDeque::pop_front) {
+                track.fill_metadata(&old.title, old.artist.as_deref(), old.duration_ms);
+                if !ambiguous.contains(&key) || !old.selected_direct {
+                    track.selected.clone_from(&old.selected);
+                    track.selected_direct = old.selected_direct;
+                    track.played_cover.clone_from(&old.played_cover);
                 }
-                track.selected.clone_from(&old.selected);
-                track.played_cover.clone_from(&old.played_cover);
             }
         }
+        !ambiguous.is_empty()
     }
 }
 
@@ -264,23 +420,127 @@ pub(crate) fn spotify_cover_url(url: &str) -> bool {
 }
 
 impl From<Track> for LocalPlaylistTrack {
-    fn from(track: Track) -> Self {
+    fn from(mut track: Track) -> Self {
+        let spotify_id = track.id.take().filter(|id| valid_spotify_id(id));
+        let LocalTrackMetadata {
+            title,
+            artist,
+            duration_ms,
+        } = track.into();
         Self {
-            title: track.name,
-            artist: track
-                .artists
-                .into_iter()
-                .map(|artist| artist.name)
-                .find(|name| !name.trim().is_empty()),
-            spotify_id: track.id.filter(|id| valid_spotify_id(id)),
-            duration_ms: (track.duration_ms > 0).then_some(track.duration_ms),
+            title,
+            artist,
+            spotify_id,
+            duration_ms,
             selected: None,
+            selected_direct: false,
             played_cover: None,
         }
     }
 }
 
+pub(crate) fn ambiguous_title_matches(tracks: &[LocalPlaylistTrack]) -> HashSet<usize> {
+    let mut ids_by_title = HashMap::new();
+    let titles: Vec<_> = tracks
+        .iter()
+        .map(|track| {
+            let id = track.spotify_id.as_deref()?;
+            let title = crate::alternate::playlist_match_title(&track.title);
+            (!title.is_empty()).then_some((id, title))
+        })
+        .collect();
+    for (id, title) in titles.iter().flatten() {
+        let owner = ids_by_title.entry(title.as_slice()).or_insert(Some(*id));
+        if *owner != Some(*id) {
+            *owner = None;
+        }
+    }
+    tracks
+        .iter()
+        .zip(&titles)
+        .enumerate()
+        .filter_map(|(index, (track, title))| {
+            let (_, title) = title.as_ref()?;
+            (track
+                .artist
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty())
+                && ids_by_title.get(title.as_slice()) == Some(&None))
+            .then_some(index)
+        })
+        .collect()
+}
+
 impl LocalPlaylistTrack {
+    pub(crate) fn recording_query(&self) -> TrackQuery {
+        TrackQuery {
+            title: self.title.trim().to_owned(),
+            artists: self
+                .artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|artist| !artist.is_empty())
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            duration_ms: self.duration_ms.filter(|&value| value != 0),
+        }
+    }
+
+    pub(crate) fn apply_metadata(&mut self, metadata: &LocalTrackMetadata) {
+        self.fill_metadata(
+            &metadata.title,
+            metadata.artist.as_deref(),
+            metadata.duration_ms,
+        );
+    }
+
+    fn fill_metadata(&mut self, title: &str, artist: Option<&str>, duration_ms: Option<u32>) {
+        if self.title.trim().is_empty() && !title.trim().is_empty() {
+            self.title = title.to_owned();
+        }
+        if self
+            .artist
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+            && let Some(artist) = artist.filter(|name| !name.trim().is_empty())
+        {
+            self.artist = Some(artist.to_owned());
+        }
+        if self.duration_ms.unwrap_or(0) == 0 {
+            self.duration_ms = duration_ms.filter(|ms| *ms != 0);
+        }
+    }
+
+    pub(crate) fn spotify_lookup_id(&self) -> Option<&str> {
+        let id = self
+            .spotify_id
+            .as_deref()
+            .filter(|id| valid_spotify_id(id))?;
+        (self.title.trim().is_empty()
+            || self
+                .artist
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty())
+            || self.duration_ms.unwrap_or(0) == 0)
+            .then_some(id)
+    }
+
+    pub(crate) fn can_play_alternate(&self) -> bool {
+        self.recording().is_some()
+            || (!self.title.trim().is_empty()
+                && self
+                    .artist
+                    .as_deref()
+                    .is_some_and(|artist| !artist.trim().is_empty()))
+    }
+
+    fn recording(&self) -> Option<&Candidate> {
+        self.selected
+            .as_ref()
+            .filter(|candidate| crate::util::valid_youtube_id(&candidate.id))
+    }
+
     pub(crate) fn artwork_ids(&self) -> impl Iterator<Item = &str> {
         self.selected
             .iter()
@@ -296,6 +556,7 @@ impl LocalPlaylistTrack {
                 artist: None,
                 spotify_id: Some(id),
                 duration_ms: None,
+                selected_direct: false,
                 selected: None,
                 played_cover: None,
             });
@@ -321,6 +582,7 @@ impl LocalPlaylistTrack {
             artist,
             spotify_id: None,
             duration_ms: None,
+            selected_direct: false,
             selected: None,
             played_cover: None,
         })
@@ -370,12 +632,44 @@ fn spotify_item_id(input: &str, expected_kind: &str) -> Option<String> {
     (kind == expected_kind && parts.next().is_none() && valid_spotify_id(id)).then(|| id.to_owned())
 }
 
-fn valid_spotify_id(id: &str) -> bool {
+pub(crate) fn valid_spotify_id(id: &str) -> bool {
     id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 pub(crate) fn spotify_track_url(id: &str) -> Option<String> {
     valid_spotify_id(id).then(|| format!("https://open.spotify.com/track/{id}"))
+}
+
+pub(crate) fn youtube_video_id(link: &str) -> Option<String> {
+    if link.len() > 2048 {
+        return None;
+    }
+    let url = url::Url::parse(link.trim()).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let id = match url.host_str()? {
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com"
+            if url.path() == "/watch" =>
+        {
+            let mut ids = url
+                .query_pairs()
+                .filter(|(key, _)| key == "v")
+                .map(|(_, value)| value.into_owned());
+            let id = ids.next()?;
+            if ids.next().is_some() {
+                return None;
+            }
+            id
+        }
+        "youtu.be" | "www.youtu.be" => url.path().strip_prefix('/')?.to_owned(),
+        _ => return None,
+    };
+    crate::util::valid_youtube_id(&id).then_some(id)
 }
 
 pub(crate) fn youtube_music_url(id: &str) -> Option<String> {
@@ -401,16 +695,19 @@ pub(crate) fn local_tracks(playlist: &LocalPlaylist) -> Vec<crate::player::Local
                 .map(str::to_string)
                 .into_iter()
                 .collect();
+            let recording = track.recording();
+            let title = match (track.title.trim(), recording) {
+                ("", Some(candidate)) if candidate.title.trim().is_empty() => "Local recording",
+                ("", Some(candidate)) => candidate.title.trim(),
+                (title, _) => title,
+            };
             crate::player::LocalTrack {
                 uri,
-                title: track.title.trim().to_owned(),
+                title: title.to_owned(),
                 artists,
                 duration_ms: track.duration_ms.unwrap_or(0),
-                video_id: track
-                    .selected
-                    .as_ref()
-                    .filter(|candidate| crate::util::valid_youtube_id(&candidate.id))
-                    .map(|candidate| candidate.id.clone()),
+                video_id: recording.map(|candidate| candidate.id.clone()),
+                selected_direct: recording.is_some() && track.selected_direct,
                 ..crate::player::LocalTrack::default()
             }
         })
@@ -432,6 +729,7 @@ mod tests {
                     spotify_id: Some("63g5hKbNqyO1aTnJfOwJzZ".into()),
                     duration_ms: Some(320_000),
                     played_cover: None,
+                    selected_direct: false,
                     selected: Some(Candidate {
                         id: "FGBhQbmPwH8".into(),
                         title: "One More Time".into(),
@@ -444,6 +742,7 @@ mod tests {
                     artist: Some("Phoenix".into()),
                     spotify_id: None,
                     duration_ms: None,
+                    selected_direct: false,
                     selected: None,
                     played_cover: None,
                 },
@@ -452,6 +751,7 @@ mod tests {
                     artist: None,
                     spotify_id: Some("abcd12".into()),
                     duration_ms: None,
+                    selected_direct: false,
                     selected: None,
                     played_cover: None,
                 },

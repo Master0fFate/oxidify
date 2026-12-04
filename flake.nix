@@ -65,6 +65,9 @@
               libxcursor
               libxi
               libxrandr
+              webkitgtk_4_1
+              gtk3
+              dbus
             ];
           # The GUI dlopens its Wayland, X11 and GL libraries at run time.
           LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
@@ -125,6 +128,9 @@
                 [
                   alsa-lib
                   libpulseaudio
+                  webkitgtk_4_1
+                  gtk3
+                  dbus
                 ]
               )
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk ];

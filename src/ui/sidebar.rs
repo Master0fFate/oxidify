@@ -322,21 +322,23 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         if library_title(ui, &palette).clicked() {
             app.actions.push(Action::ToggleSidebarCollapsed);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(2.0);
-            // Creating is the one thing to make here, so the button says so
-            // and does it, no menu in between.
-            if app.local_mode() {
-                super::local_library::import_button(app, ui);
-            } else if theme::soft_button(ui, &palette, Some(Icon::Plus), "Create", false)
-                .on_hover_text("Create a playlist")
-                .clicked()
-            {
-                create_playlist(app);
-            }
-        });
+        if !local {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(2.0);
+                // Creating is the one thing to make here, so the button says so
+                // and does it, no menu in between.
+                if theme::soft_button(ui, &palette, Some(Icon::Plus), "Create", false)
+                    .on_hover_text("Create a playlist")
+                    .clicked()
+                {
+                    create_playlist(app);
+                }
+            });
+        }
     });
     ui.add_space(8.0);
+    super::local_library::import_button(app, ui);
+    ui.add_space(6.0);
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -379,12 +381,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(4.0);
-            if local {
-                order_menu(app, ui, filter);
-            } else {
-                super::local_library::import_button(app, ui);
-                order_menu(app, ui, filter);
-            }
+            order_menu(app, ui, filter);
         });
     });
     ui.data_mut(|data| {
@@ -1070,9 +1067,47 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&palette))
             .show(|ui| {
+                ui.set_width(200.0);
                 if super::widgets::menu_item(ui, &palette, Some(Icon::Play), "Play playlist") {
                     app.actions
                         .push(Action::PlayLocalPlaylist { id, track: None });
+                }
+                if super::widgets::menu_item(ui, &palette, Some(Icon::ListEnd), "Add to queue") {
+                    app.actions.push(Action::QueueLocalPlaylist(id));
+                }
+                let refreshing = app.local_playlist_refreshing(id);
+                let needs_matches = app
+                    .settings
+                    .local_playlists
+                    .iter()
+                    .find(|playlist| playlist.id == id)
+                    .is_some_and(|playlist| {
+                        playlist.tracks.iter().any(|track| track.selected.is_none())
+                    });
+                if needs_matches
+                    && super::widgets::menu_item_enabled(
+                        ui,
+                        &palette,
+                        Some(Icon::Search),
+                        "Find matches",
+                        !app.offline && !refreshing && app.local_playlist_matching.is_empty(),
+                    )
+                {
+                    app.actions.push(Action::FindLocalPlaylistMatches(id));
+                }
+                super::widgets::menu_separator(ui, &palette);
+                if super::widgets::menu_item_enabled(
+                    ui,
+                    &palette,
+                    Some(Icon::Trash),
+                    "Remove from this device",
+                    !refreshing && !app.local_playlist_matching.contains(&id),
+                ) {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmRemoveLocalPlaylist {
+                            id,
+                            name: entry.name.clone(),
+                        }));
                 }
             });
     } else if !entry.uri.is_empty() {

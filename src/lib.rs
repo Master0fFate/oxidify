@@ -44,5 +44,7 @@ pub mod ui;
 pub mod updates;
 pub mod util;
 pub mod vis;
+#[path = "web_player_clean/mod.rs"]
+pub mod web_player;
 pub mod winamp;
 pub mod zeroconf;

@@ -351,12 +351,13 @@ pub fn populate_local(app: &mut App, path: Option<&Path>) {
                     .tracks
                     .iter()
                     .position(|sample| sample.title == track.title && sample.artist == track.artist)
-                    .map_or_else(Vec::new, |index| candidates[index].clone())
+                    .map(|index| candidates[index].clone())
             })
             .collect();
         app.local_playlist_candidates.insert(playlist.id, choices);
     } else if saved.is_none() {
-        app.local_playlist_candidates.insert(fixture.id, candidates);
+        app.local_playlist_candidates
+            .insert(fixture.id, candidates.into_iter().map(Some).collect());
     }
     app.settings.local_playlists = saved.unwrap_or_else(|| vec![fixture]);
 }
@@ -967,13 +968,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.local_playlist_candidates.insert(
                     1,
                     vec![
-                        vec![candidate(
+                        Some(vec![candidate(
                             "FGBhQbmPwH8",
                             "Daft Punk - One More Time (Official Audio)",
                             "Daft Punk",
                             320_000,
-                        )],
-                        vec![
+                        )]),
+                        Some(vec![
                             candidate(
                                 "dDDCeyJRB9c",
                                 "Daft Punk - Digital Love (Live)",
@@ -981,9 +982,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                                 301_000,
                             ),
                             candidate("5q0tMWAlign4", "Digital Love", "Daft Punk - Topic", 301_000),
-                        ],
-                        vec![],
-                        vec![],
+                        ]),
+                        Some(vec![]),
+                        Some(vec![]),
                     ],
                 );
             }

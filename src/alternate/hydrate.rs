@@ -45,6 +45,20 @@ fn query_ready(track: &LocalTrack) -> bool {
 
 /// The clicked/offset track, when the UI already has title and artist.
 pub fn seed_queue(spec: &LoadSpec) -> Vec<LocalTrack> {
+    if spec.offset_uri.is_none()
+        && spec.uris.len() == spec.known_tracks.len()
+        && spec
+            .uris
+            .iter()
+            .zip(&spec.known_tracks)
+            .all(|(uri, track)| uri == &track.uri)
+        && let Some(track) = spec
+            .known_tracks
+            .get(spec.offset_index.unwrap_or(0) as usize)
+        && query_ready(track)
+    {
+        return vec![track.clone()];
+    }
     let ready: HashMap<&str, &LocalTrack> = spec
         .known_tracks
         .iter()
@@ -106,6 +120,16 @@ pub async fn autoplay_tracks(api: &ApiClient, seed: &LocalTrack) -> Result<Vec<L
 fn tracks_from_known(uris: &[String], known: &[LocalTrack]) -> Option<Vec<LocalTrack>> {
     if uris.is_empty() {
         return None;
+    }
+    if uris.len() == known.len()
+        && uris.iter().zip(known).all(|(uri, track)| {
+            uri == &track.uri
+                && query_ready(track)
+                && !is_podcast(uri)
+                && (uri_kind(uri) == Some("track") || uri.starts_with("oxidify:local:"))
+        })
+    {
+        return Some(known.iter().take(MAX_TRACKS).cloned().collect());
     }
     let ready: HashMap<&str, &LocalTrack> = known
         .iter()
@@ -351,6 +375,7 @@ pub fn local_from_track(track: &Track) -> LocalTrack {
         duration_ms: track.duration_ms,
         is_episode: false,
         video_id: None,
+        selected_direct: false,
     }
 }
 

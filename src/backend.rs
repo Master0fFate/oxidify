@@ -6,6 +6,7 @@
 //! the interface with `request_repaint`, so the app stays event-driven and
 //! idle when nothing is happening.
 
+mod local_track_lookup;
 mod playlist_cache;
 mod top_tracks_cache;
 
@@ -24,9 +25,7 @@ use crate::api::{
     SessionState, TokenProvider, WebTokens,
 };
 use crate::images::{ArtLoader, accent_color};
-use crate::local_playlists::{
-    LocalPlaylistTrack, LocalTrackMatches, spotify_track_url, youtube_music_url,
-};
+use crate::local_playlists::{LocalPlaylistTrack, LocalTrackMatches};
 use crate::paths::AppDirs;
 use crate::player::{
     Engine, EngineConfig, EngineEvent, Heard, LoadSpec, LocalState, Playback, PlayerCommand,
@@ -34,6 +33,7 @@ use crate::player::{
 };
 use crate::settings::{PlaybackBackend, ProxySetting};
 use crate::updates::{self, InstallTarget, Release};
+use local_track_lookup::discard_retired_track_metadata;
 
 pub type ApiResult<T> = Result<T, ApiError>;
 pub type UpdateDownload = Result<updates::PreparedUpdate, String>;
@@ -55,6 +55,15 @@ pub enum AuthStatus {
     WaitingForBrowser { url: String },
     Connecting,
     Connected { username: String },
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebSession {
+    SignedOut,
+    WaitingForSignIn,
+    Connecting,
+    SignedIn { id: String, name: String },
     Failed(String),
 }
 
@@ -474,6 +483,37 @@ pub enum Command {
         client_id: String,
     },
     CancelSignIn,
+    SpotifyWebSignIn,
+    SpotifyWebCancelSignIn,
+    SpotifyWebSignOut,
+    SpotifyWebCookie {
+        attempt: u64,
+        cookie: String,
+    },
+    SpotifyWebConnected {
+        attempt: u64,
+        session: WebSessionCandidate,
+        cookie: String,
+        id: String,
+        name: String,
+    },
+    SpotifyWebFailed {
+        attempt: u64,
+        error: String,
+        expired: bool,
+    },
+    SpotifyWebCancelled {
+        attempt: u64,
+    },
+    SpotifyWebExpired {
+        generation: u64,
+        session: Arc<crate::web_player::Session>,
+    },
+    SpotifyWebLibrary,
+    SpotifyWebPlaylist {
+        id: String,
+        request: u64,
+    },
     /// Drop any search still on its way: the field was cleared.
     CancelSearch,
     SignOut,
@@ -604,9 +644,14 @@ pub enum Command {
     UserNames(Vec<String>),
     ImportYoutubeCookies(std::path::PathBuf),
     RemoveYoutubeCookies,
+    CheckLocalPlaylistRecording {
+        request: u64,
+        id: String,
+    },
     FindLocalPlaylistMatches {
         playlist: u64,
-        tracks: Vec<LocalPlaylistTrack>,
+        tracks: Vec<(usize, LocalPlaylistTrack)>,
+        library_matching: bool,
     },
 }
 
@@ -618,6 +663,16 @@ pub struct LyricsRequest {
 
 pub enum Event {
     Auth(AuthStatus),
+    SpotifyWebSession(WebSession),
+    SpotifyWebLibrary {
+        account_id: String,
+        result: Result<Vec<Playlist>, String>,
+    },
+    SpotifyWebPlaylistImport {
+        id: String,
+        request: u64,
+        result: Result<crate::web_player::ImportedPlaylist, String>,
+    },
     Playback(LocalPlayback),
     /// Receivers seen on the local network that Spotify has not listed.
     Receivers(Vec<crate::zeroconf::Receiver>),
@@ -637,10 +692,18 @@ pub enum Event {
         color: [u8; 3],
     },
     Error(String),
+    LocalPlaylistRecordingChecked {
+        request: u64,
+        result: Result<alternate::Candidate, String>,
+    },
     LocalPlaylistMatches {
         playlist: u64,
         tracks: Vec<LocalTrackMatches>,
-        failed: Vec<usize>,
+    },
+    LocalPlaylistTrackDetails {
+        playlist: u64,
+        rows: Vec<usize>,
+        details: crate::local_playlists::LocalTrackMetadata,
     },
     LocalPlaylistMatchesProgress {
         playlist: u64,
@@ -851,12 +914,22 @@ impl EventSender {
                 | Event::UpdateChecked { .. }
                 | Event::YoutubeCookies(_)
                 | Event::LocalPlaylistMatches { .. }
+                | Event::LocalPlaylistRecordingChecked { .. }
+                | Event::LocalPlaylistTrackDetails { .. }
                 | Event::LocalPlaylistMatchesProgress { .. }
+                | Event::SpotifyWebSession(_)
+                | Event::SpotifyWebLibrary { .. }
+                | Event::SpotifyWebPlaylistImport { .. }
         );
+        let scoped_catalog = self.grant.is_some()
+            && matches!(
+                event,
+                Event::LocalPlaylistMatches { .. } | Event::LocalPlaylistTrackDetails { .. }
+            );
         self.sender
             .send(EventEnvelope {
                 event,
-                epoch: (!global).then_some(self.scope.mine),
+                epoch: (!global || scoped_catalog).then_some(self.scope.mine),
                 grant: self.grant.clone(),
                 engine: self.engine.clone(),
             })
@@ -865,6 +938,16 @@ impl EventSender {
 }
 
 type DiskOperation = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+pub struct WebSessionCandidate(Option<Arc<crate::web_player::Session>>);
+
+impl Drop for WebSessionCandidate {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.invalidate();
+        }
+    }
+}
 
 struct PlaybackCredentialStage(std::path::PathBuf);
 
@@ -910,6 +993,10 @@ pub struct Backend {
 
 impl Backend {
     fn http_client(proxy: &ProxySetting) -> reqwest::Result<reqwest::Client> {
+        Self::http_builder(proxy)?.build()
+    }
+
+    fn http_builder(proxy: &ProxySetting) -> reqwest::Result<reqwest::ClientBuilder> {
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("oxidify/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30));
@@ -928,7 +1015,7 @@ impl Backend {
                 builder = builder.proxy(proxy);
             }
         }
-        builder.build()
+        Ok(builder)
     }
 
     pub fn spawn(
@@ -1095,7 +1182,8 @@ impl Backend {
         self.events
             .try_iter()
             .filter_map(|envelope| {
-                if envelope.epoch.is_some_and(|mine| mine != epoch)
+                let epoch_current = envelope.epoch.is_none_or(|mine| mine == epoch);
+                if (!epoch_current && !matches!(envelope.event, Event::LocalPlaylistMatches { .. }))
                     || envelope
                         .engine
                         .as_ref()
@@ -1103,12 +1191,28 @@ impl Backend {
                 {
                     return None;
                 }
-                if envelope
-                    .grant
-                    .as_ref()
-                    .is_none_or(|(api, source, generation)| api.generation(*source) == *generation)
+                if epoch_current
+                    && envelope
+                        .grant
+                        .as_ref()
+                        .is_none_or(|(api, source, generation)| {
+                            api.generation(*source) == *generation
+                                && (!matches!(
+                                    envelope.event,
+                                    Event::LocalPlaylistMatches { .. }
+                                        | Event::LocalPlaylistTrackDetails { .. }
+                                ) || api.verification_client(*source).is_current())
+                        })
                 {
                     return Some(envelope.event);
+                }
+                if let Event::LocalPlaylistMatches {
+                    playlist,
+                    mut tracks,
+                } = envelope.event
+                {
+                    discard_retired_track_metadata(&mut tracks);
+                    return Some(Event::LocalPlaylistMatches { playlist, tracks });
                 }
                 let Event::Api(mut response) = envelope.event else {
                     return None;
@@ -1152,6 +1256,47 @@ impl Backend {
         Ok(receiver)
     }
 
+    pub(crate) fn choose_spotify_export_file(
+        &self,
+        ctx: egui::Context,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("spotify-export-picker".into())
+            .spawn(move || {
+                let result = rfd::FileDialog::new()
+                    .set_title("Choose Spotify Playlist JSON")
+                    .add_filter("Playlist JSON", &["json"])
+                    .pick_file()
+                    .map(|path| {
+                        let mut text = String::new();
+                        let limit = crate::local_playlists::MAX_SPOTIFY_EXPORT_BYTES;
+                        let mut file = std::fs::File::open(&path)
+                            .map_err(|_| "Couldn’t open the Spotify export file.".to_string())?;
+                        let mut limited = std::io::Read::take(
+                            &mut file,
+                            u64::try_from(limit + 1).unwrap_or(u64::MAX),
+                        );
+                        std::io::Read::read_to_string(&mut limited, &mut text).map_err(|_| {
+                            "The Spotify export file isn’t valid UTF-8 text.".to_string()
+                        })?;
+                        if text.len() > limit {
+                            return Err(
+                                "The Spotify playlist file is larger than 4 MiB.".to_string()
+                            );
+                        }
+                        Ok(text)
+                    })
+                    .transpose();
+                if sender.send(result).is_err() {
+                    log::debug!("Spotify export picker outlived the app");
+                }
+                ctx.request_repaint();
+            })
+            .map_err(|_| "Couldn’t open the file picker.".to_string())?;
+        Ok(receiver)
+    }
+
     pub(crate) fn delete_playlist_cover(&self, id: u64) {
         let art = self.art.clone();
         let _ = std::thread::Builder::new()
@@ -1187,6 +1332,7 @@ struct Worker {
     api: Arc<ApiGateway>,
     background_api: Arc<tokio::sync::Semaphore>,
     local_match_resolver: Option<Arc<alternate::Resolver>>,
+    spotify_embed_cooldown: Arc<tokio::sync::Mutex<Instant>>,
     /// The halves of the search in flight, aborted when a newer one starts
     /// so stale answers never queue behind the request that matters.
     search_tasks: Vec<tokio::task::AbortHandle>,
@@ -1219,6 +1365,13 @@ struct Worker {
     premium: Option<bool>,
     cancel_signin: Option<watch::Sender<bool>>,
     web_signin_task: Option<tokio::task::JoinHandle<()>>,
+    web_account: Option<(String, String)>,
+    web_session: Option<Arc<crate::web_player::Session>>,
+    web_event_generation: Arc<AtomicU64>,
+    web_sign_in: Option<tokio::task::JoinHandle<()>>,
+    web_sign_in_requested: bool,
+    spotify_web_attempt: u64,
+    spotify_web_profile: Option<std::path::PathBuf>,
     expected_personal_account: Option<AccountId>,
     reconnects: Vec<Instant>,
     resume: Option<(LoadSpec, Instant)>,
@@ -1271,6 +1424,7 @@ impl Worker {
             search_tasks: Vec::new(),
             update_download: None,
             local_match_resolver: None,
+            spotify_embed_cooldown: Arc::new(tokio::sync::Mutex::new(Instant::now())),
             top_tracks_writes: Arc::default(),
             http,
             art,
@@ -1296,6 +1450,13 @@ impl Worker {
             premium: None,
             cancel_signin: None,
             web_signin_task: None,
+            web_account: None,
+            web_session: None,
+            web_event_generation: Arc::new(AtomicU64::new(0)),
+            web_sign_in: None,
+            web_sign_in_requested: false,
+            spotify_web_attempt: 0,
+            spotify_web_profile: None,
             expected_personal_account: None,
             reconnects: Vec::new(),
             resume: None,
@@ -1358,6 +1519,17 @@ impl Worker {
                         | Command::ImportYoutubeCookies(_)
                         | Command::RemoveYoutubeCookies
                         | Command::FindLocalPlaylistMatches { .. }
+                        | Command::CheckLocalPlaylistRecording { .. }
+                        | Command::SpotifyWebSignIn
+                        | Command::SpotifyWebCancelSignIn
+                        | Command::SpotifyWebSignOut
+                        | Command::SpotifyWebLibrary
+                        | Command::SpotifyWebPlaylist { .. }
+                        | Command::SpotifyWebCookie { .. }
+                        | Command::SpotifyWebCancelled { .. }
+                        | Command::SpotifyWebConnected { .. }
+                        | Command::SpotifyWebFailed { .. }
+                        | Command::SpotifyWebExpired { .. }
                 )
             {
                 if let Command::EngineConnected {
@@ -1423,6 +1595,62 @@ impl Worker {
                     self.emit(Event::Auth(AuthStatus::SignedOut));
                 }
                 Command::SignOut => self.sign_out().await,
+                Command::SpotifyWebSignIn => self.spotify_web_sign_in(),
+                Command::SpotifyWebCancelSignIn => self.spotify_web_cancel(),
+                Command::SpotifyWebSignOut => self.spotify_web_forget(),
+                Command::SpotifyWebCookie { attempt, cookie } => {
+                    if attempt == self.spotify_web_attempt {
+                        self.spotify_web_cookie(cookie);
+                    }
+                }
+                Command::SpotifyWebConnected {
+                    attempt,
+                    mut session,
+                    cookie,
+                    id,
+                    name,
+                } => {
+                    if attempt == self.spotify_web_attempt {
+                        self.spotify_web_connected(session.0.take().unwrap(), cookie, id, name);
+                    }
+                }
+                Command::SpotifyWebExpired {
+                    generation,
+                    session,
+                } => {
+                    if self.web_event_generation.load(Ordering::SeqCst) == generation
+                        && self
+                            .web_session
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &session))
+                    {
+                        self.spotify_web_retire();
+                        if !self.web_sign_in_requested {
+                            self.emit(Event::SpotifyWebSession(WebSession::SignedOut));
+                        }
+                    }
+                }
+                Command::SpotifyWebLibrary => self.spotify_web_library(),
+                Command::SpotifyWebPlaylist { id, request } => {
+                    self.spotify_web_playlist(id, request)
+                }
+                Command::SpotifyWebFailed {
+                    attempt,
+                    error,
+                    expired,
+                } => {
+                    if attempt == self.spotify_web_attempt {
+                        self.spotify_web_failed(error, expired);
+                    }
+                }
+                Command::SpotifyWebCancelled { attempt } => {
+                    if attempt == self.spotify_web_attempt {
+                        self.web_sign_in = None;
+                        self.web_sign_in_requested = false;
+                        self.spotify_web_forget_profile();
+                        self.spotify_web_restore_ui();
+                    }
+                }
                 Command::AuthorizePlayback => {
                     if self.playback_mode == PlaybackBackend::Alternate {
                         self.emit(Event::Error(
@@ -1616,8 +1844,29 @@ impl Worker {
                 Command::ClearHistory { revision } => self.clear_history(account, epoch, revision),
                 Command::ImportYoutubeCookies(path) => self.change_youtube_cookies(Some(path)),
                 Command::RemoveYoutubeCookies => self.change_youtube_cookies(None),
-                Command::FindLocalPlaylistMatches { playlist, tracks } => {
-                    self.find_local_playlist_matches(playlist, tracks);
+                Command::CheckLocalPlaylistRecording { request, id } => {
+                    let http = self.http.clone();
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    tokio::spawn(async move {
+                        let result = match alternate::NativeYoutube::new(http) {
+                            Ok(provider) => provider.recording(&id).await.map_err(|_| "YouTube couldn’t verify this recording. Check the link and try again.".to_owned()),
+                            Err(_) => Err("Couldn’t start YouTube lookup.".to_owned()),
+                        };
+                        let _ =
+                            events.send(Event::LocalPlaylistRecordingChecked { request, result });
+                        waker.wake();
+                    });
+                }
+                Command::FindLocalPlaylistMatches {
+                    playlist,
+                    tracks,
+                    library_matching,
+                } => {
+                    let catalog = (epoch == self.events.scope.mine && self.events.scope.current())
+                        .then(|| self.api.client_for(Operation::Catalog).ok())
+                        .flatten();
+                    self.find_local_playlist_matches(playlist, tracks, catalog, library_matching);
                 }
                 Command::StoreLikedCache(items) => {
                     self.store_library_cache(account, "liked.json", &items)
@@ -1692,6 +1941,7 @@ impl Worker {
         } else if !self.restore_personal_session() {
             self.emit(Event::Auth(AuthStatus::SignedOut));
         }
+        self.spotify_web_restore();
     }
 
     fn restore_personal_session(&mut self) -> bool {
@@ -1926,6 +2176,284 @@ impl Worker {
         if let Some(task) = self.web_signin_task.take() {
             task.abort();
             let _ = task.await;
+        }
+    }
+
+    fn spotify_web_restore(&mut self) {
+        match crate::web_player::load_cookie(&self.dirs.spotify_web_session_file()) {
+            Some(cookie) => self.spotify_web_connect(cookie),
+            None => self.emit(Event::SpotifyWebSession(WebSession::SignedOut)),
+        }
+    }
+
+    fn spotify_web_sign_in(&mut self) {
+        if self.web_sign_in.is_some() {
+            return;
+        }
+        self.spotify_web_attempt = self.spotify_web_attempt.wrapping_add(1);
+        self.web_sign_in_requested = true;
+        self.spotify_web_open();
+    }
+
+    fn spotify_web_connect(&mut self, cookie: String) {
+        self.emit(Event::SpotifyWebSession(WebSession::Connecting));
+        let http = match Backend::http_builder(&self.proxy)
+            .and_then(|builder| builder.redirect(reqwest::redirect::Policy::none()).build())
+        {
+            Ok(http) => http,
+            Err(_) => {
+                self.spotify_web_failed(
+                    "Couldn't configure Spotify import networking.".into(),
+                    false,
+                );
+                return;
+            }
+        };
+        let cache_dir = self.dirs.cache.clone();
+        let commands = self.commands.clone();
+        let waker = self.waker.clone();
+        let attempt = self.spotify_web_attempt;
+        self.web_sign_in = Some(tokio::spawn(async move {
+            let mut candidate = WebSessionCandidate(None);
+            let profile = async {
+                let session =
+                    Arc::new(crate::web_player::Session::connect(http, &cookie, &cache_dir).await?);
+                candidate.0 = Some(Arc::clone(&session));
+                let profile = session.profile().await?;
+                Ok::<_, crate::web_player::Error>(profile)
+            }
+            .await;
+            let command = match profile {
+                Ok(profile) => Command::SpotifyWebConnected {
+                    attempt,
+                    session: candidate,
+                    cookie,
+                    id: profile.id,
+                    name: profile.name,
+                },
+                Err(error) => Command::SpotifyWebFailed {
+                    attempt,
+                    expired: matches!(error, crate::web_player::Error::SignedOut),
+                    error: error.to_string(),
+                },
+            };
+            let _ = commands.send(command);
+            waker.wake();
+        }));
+    }
+
+    fn spotify_web_open(&mut self) {
+        self.emit(Event::SpotifyWebSession(WebSession::WaitingForSignIn));
+        let credentials_dir = self.dirs.credentials_dir();
+        let profile_dir = std::fs::create_dir_all(&credentials_dir).and_then(|()| {
+            tempfile::Builder::new()
+                .prefix(".spotify-import-")
+                .tempdir_in(&credentials_dir)
+        });
+        let profile_dir = match profile_dir {
+            Ok(dir) => dir.keep(),
+            Err(_) => {
+                self.spotify_web_failed(
+                    "Couldn't create a private Spotify sign-in profile.".into(),
+                    false,
+                );
+                return;
+            }
+        };
+        self.spotify_web_profile = Some(profile_dir.clone());
+        let proxy = self.proxy.clone();
+        let commands = self.commands.clone();
+        let waker = self.waker.clone();
+        let attempt = self.spotify_web_attempt;
+        self.web_sign_in = Some(tokio::spawn(async move {
+            let outcome = crate::web_player::sign_in::sign_in(profile_dir, proxy).await;
+            let command = match outcome {
+                crate::web_player::sign_in::Outcome::Cookie(cookie) => {
+                    Command::SpotifyWebCookie { attempt, cookie }
+                }
+                crate::web_player::sign_in::Outcome::Cancelled => {
+                    Command::SpotifyWebCancelled { attempt }
+                }
+                crate::web_player::sign_in::Outcome::Failed(error) => Command::SpotifyWebFailed {
+                    attempt,
+                    error,
+                    expired: false,
+                },
+            };
+            let _ = commands.send(command);
+            waker.wake();
+        }));
+    }
+
+    fn spotify_web_cookie(&mut self, cookie: String) {
+        self.web_sign_in = None;
+        self.spotify_web_profile = None;
+        self.spotify_web_connect(cookie);
+    }
+
+    fn spotify_web_connected(
+        &mut self,
+        session: Arc<crate::web_player::Session>,
+        cookie: String,
+        id: String,
+        name: String,
+    ) {
+        self.web_sign_in = None;
+        if self.web_sign_in_requested
+            && crate::web_player::save_cookie(&self.dirs.spotify_web_session_file(), &cookie)
+                .is_err()
+        {
+            session.invalidate();
+            self.spotify_web_failed(
+                "Couldn't save the Spotify import sign-in on this device.".into(),
+                false,
+            );
+            return;
+        }
+        self.web_sign_in_requested = false;
+        self.spotify_web_retire();
+        self.web_session = Some(session);
+        self.web_account = Some((id.clone(), name.clone()));
+        self.emit(Event::SpotifyWebSession(WebSession::SignedIn { id, name }));
+    }
+
+    fn spotify_web_failed(&mut self, error: String, expired: bool) {
+        self.web_sign_in = None;
+        self.spotify_web_forget_profile();
+        let replacing = self.web_sign_in_requested;
+        self.web_sign_in_requested = false;
+        if replacing && self.web_session.is_some() && self.web_account.is_some() {
+            self.spotify_web_restore_ui();
+            self.emit(Event::Error(error));
+        } else if expired && !replacing {
+            self.spotify_web_retire();
+            self.emit(Event::SpotifyWebSession(WebSession::SignedOut));
+        } else {
+            self.emit(Event::SpotifyWebSession(WebSession::Failed(error)));
+        }
+    }
+
+    fn spotify_web_cancel(&mut self) {
+        self.spotify_web_attempt = self.spotify_web_attempt.wrapping_add(1);
+        if let Some(task) = self.web_sign_in.take() {
+            task.abort();
+        }
+        self.web_sign_in_requested = false;
+        self.spotify_web_forget_profile();
+        self.spotify_web_restore_ui();
+    }
+
+    fn spotify_web_forget(&mut self) {
+        self.spotify_web_attempt = self.spotify_web_attempt.wrapping_add(1);
+        if let Some(task) = self.web_sign_in.take() {
+            task.abort();
+        }
+        self.web_sign_in_requested = false;
+        self.spotify_web_retire();
+        let removal = crate::web_player::remove_cookie(&self.dirs.spotify_web_session_file());
+        self.spotify_web_forget_profile();
+        match removal {
+            Ok(()) => self.emit(Event::SpotifyWebSession(WebSession::SignedOut)),
+            Err(_) => {
+                let error = "Couldn't remove the saved Spotify import sign-in. It may return after restart. Check the credentials folder permissions and delete spotify-web-session manually.".to_owned();
+                self.emit(Event::SpotifyWebSession(WebSession::Failed(error.clone())));
+                self.emit(Event::Error(error));
+            }
+        }
+    }
+
+    fn spotify_web_retire(&mut self) {
+        self.web_event_generation.fetch_add(1, Ordering::SeqCst);
+        self.web_account = None;
+        if let Some(session) = self.web_session.take() {
+            session.invalidate();
+        }
+    }
+
+    fn spotify_web_restore_ui(&self) {
+        let state = match (&self.web_session, &self.web_account) {
+            (Some(_), Some((id, name))) => WebSession::SignedIn {
+                id: id.clone(),
+                name: name.clone(),
+            },
+            _ => WebSession::SignedOut,
+        };
+        self.emit(Event::SpotifyWebSession(state));
+    }
+
+    fn spotify_web_library(&self) {
+        let (Some(session), Some((account_id, _))) =
+            (self.web_session.clone(), self.web_account.clone())
+        else {
+            return;
+        };
+        let mut events = self.events.clone();
+        events.engine = Some((
+            Arc::clone(&self.web_event_generation),
+            self.web_event_generation.load(Ordering::SeqCst),
+        ));
+        let waker = self.waker.clone();
+        let commands = self.commands.clone();
+        let generation = self.web_event_generation.load(Ordering::SeqCst);
+        tokio::spawn(async move {
+            let result = session.library().await;
+            if matches!(result, Err(crate::web_player::Error::SignedOut)) {
+                let _ = commands.send(Command::SpotifyWebExpired {
+                    generation,
+                    session,
+                });
+                waker.wake();
+                return;
+            }
+            let result = result.map_err(|error| error.to_string());
+            let _ = events.send(Event::SpotifyWebLibrary { account_id, result });
+            waker.wake();
+        });
+    }
+
+    fn spotify_web_playlist(&self, id: String, request: u64) {
+        let Some(session) = self.web_session.clone() else {
+            self.emit(Event::SpotifyWebPlaylistImport {
+                id,
+                request,
+                result: Err("Sign in to Spotify first.".into()),
+            });
+            return;
+        };
+        let max_tracks = crate::local_playlists::MAX_TRACKS;
+        let mut events = self.events.clone();
+        events.engine = Some((
+            Arc::clone(&self.web_event_generation),
+            self.web_event_generation.load(Ordering::SeqCst),
+        ));
+        let waker = self.waker.clone();
+        let commands = self.commands.clone();
+        let generation = self.web_event_generation.load(Ordering::SeqCst);
+        tokio::spawn(async move {
+            let result = session.playlist(&id, max_tracks).await;
+            if matches!(result, Err(crate::web_player::Error::SignedOut)) {
+                let _ = commands.send(Command::SpotifyWebExpired {
+                    generation,
+                    session,
+                });
+                waker.wake();
+                return;
+            }
+            let result = result.map_err(|error| error.to_string());
+            let _ = events.send(Event::SpotifyWebPlaylistImport {
+                id,
+                request,
+                result,
+            });
+            waker.wake();
+        });
+    }
+
+    fn spotify_web_forget_profile(&mut self) {
+        if let Some(profile_dir) = self.spotify_web_profile.take() {
+            tokio::spawn(async move {
+                crate::web_player::sign_in::forget(&profile_dir).await;
+            });
         }
     }
 
@@ -3105,202 +3633,64 @@ impl Worker {
         });
     }
 
-    fn find_local_playlist_matches(&mut self, playlist: u64, tracks: Vec<LocalPlaylistTrack>) {
-        let count = tracks.len();
-        let resolver = match self.local_match_resolver.as_ref() {
-            Some(resolver) => Arc::clone(resolver),
-            None => {
-                let started = alternate::Resolver::from_config(
-                    &self.alternate_config,
-                    &self.dirs,
-                    self.http.clone(),
-                    self.proxy.clone(),
-                );
-                match started {
-                    Ok(resolver) => {
-                        let resolver = Arc::new(resolver);
-                        self.local_match_resolver = Some(Arc::clone(&resolver));
-                        resolver
-                    }
-                    Err(error) => {
-                        self.emit(Event::LocalPlaylistMatches {
-                            playlist,
-                            tracks: empty_local_playlist_matches(count),
-                            failed: (0..count).collect(),
-                        });
-                        self.emit(Event::Error(format!(
-                            "Couldn’t start YouTube search: {error}"
-                        )));
-                        return;
-                    }
-                }
+    fn find_local_playlist_matches(
+        &mut self,
+        playlist: u64,
+        tracks: Vec<(usize, LocalPlaylistTrack)>,
+        catalog: Option<Arc<crate::api::ApiClient>>,
+        library_matching: bool,
+    ) {
+        if self.local_match_resolver.is_none() {
+            match alternate::Resolver::from_config(
+                &self.alternate_config,
+                &self.dirs,
+                self.http.clone(),
+                self.proxy.clone(),
+            ) {
+                Ok(resolver) => self.local_match_resolver = Some(Arc::new(resolver)),
+                Err(error) => self.emit(Event::Error(format!(
+                    "Couldn’t start YouTube search: {error}"
+                ))),
             }
-        };
-        let http = self.http.clone();
+        }
+        let mut finished_events = self.events.clone();
+        if let Some((source, generation)) = catalog.as_ref().and_then(|client| client.identity()) {
+            finished_events.grant = Some((Arc::clone(&self.api), source, generation));
+        }
+        let lookup = local_track_lookup::LocalTrackLookup::new(
+            self.http.clone(),
+            catalog,
+            Arc::clone(&self.spotify_embed_cooldown),
+            self.commands.clone(),
+            &tracks,
+            library_matching,
+        );
+        let resolver = self.local_match_resolver.clone();
         let events = self.events.clone();
         let waker = self.waker.clone();
         tokio::spawn(async move {
-            let deferred: Vec<(usize, LocalPlaylistTrack)> = tracks
-                .into_iter()
-                .enumerate()
-                .filter(|(_, track)| track.selected.is_none())
-                .collect();
-            let total = deferred.len();
-            let mut replies = empty_local_playlist_matches(count);
-            let mut failed = Vec::new();
-            let mut done = 0;
-            let mut deferred = deferred;
-            for pass in 0..LOCAL_MATCH_PASSES {
-                if pass > 0 {
-                    tokio::time::sleep(Duration::from_secs(3 * u64::from(pass))).await;
-                }
-                let mut tasks = tokio::task::JoinSet::new();
-                let mut in_flight: std::collections::HashMap<tokio::task::Id, usize> =
-                    std::collections::HashMap::new();
-                let mut queue: std::collections::VecDeque<_> = deferred.into_iter().collect();
-                let mut retry = Vec::new();
-                loop {
-                    while tasks.len() < LOCAL_MATCH_CONCURRENCY
-                        && let Some((index, track)) = queue.pop_front()
-                    {
-                        let resolver = Arc::clone(&resolver);
-                        let http = http.clone();
-                        let task = tasks.spawn(async move {
-                            let (reply, refused) =
-                                find_local_track_match(&http, &resolver, track.clone()).await;
-                            (index, track, reply, refused)
-                        });
-                        in_flight.insert(task.id(), index);
-                    }
-                    let settled = match tasks.join_next_with_id().await {
-                        Some(Ok((id, (index, track, reply, refused)))) => {
-                            in_flight.remove(&id);
-                            if refused && pass + 1 < LOCAL_MATCH_PASSES {
-                                retry.push((index, track));
-                                None
-                            } else {
-                                Some((index, reply, refused))
-                            }
-                        }
-                        Some(Err(error)) => in_flight
-                            .remove(&error.id())
-                            .map(|index| (index, empty_local_track_matches(), true)),
-                        None => break,
-                    };
-                    if let Some((index, reply, refused)) = settled {
-                        if refused {
-                            failed.push(index);
-                        }
-                        replies[index] = reply;
-                        done += 1;
-                        let _ = events.send(Event::LocalPlaylistMatchesProgress {
-                            playlist,
-                            done,
-                            total,
-                        });
-                        waker.wake();
-                    }
-                }
-                deferred = retry;
-                if deferred.is_empty() {
-                    break;
-                }
+            let lookup = Arc::new(lookup);
+            if library_matching {
+                let groups = local_track_lookup::LocalTrackLookup::group_metadata(&tracks);
+                let matcher = Arc::clone(&lookup).run(
+                    playlist,
+                    tracks,
+                    resolver,
+                    events.clone(),
+                    finished_events.clone(),
+                    waker.clone(),
+                );
+                tokio::join!(
+                    lookup.publish_metadata(playlist, groups, &events, &finished_events, &waker),
+                    matcher,
+                );
+            } else {
+                lookup
+                    .run(playlist, tracks, resolver, events, finished_events, waker)
+                    .await;
             }
-            failed.sort_unstable();
-            let refused = failed.len();
-            let _ = events.send(Event::LocalPlaylistMatches {
-                playlist,
-                tracks: replies,
-                failed,
-            });
-            if refused > 0 {
-                let _ = events.send(Event::Error(format!(
-                    "YouTube was busy: {refused} song{} couldn’t be searched. Choose Find matches again in a minute.",
-                    if refused == 1 { "" } else { "s" }
-                )));
-            }
-            waker.wake();
         });
     }
-}
-
-fn empty_local_track_matches() -> LocalTrackMatches {
-    LocalTrackMatches {
-        title: None,
-        candidates: Vec::new(),
-        selected: None,
-    }
-}
-
-fn empty_local_playlist_matches(count: usize) -> Vec<LocalTrackMatches> {
-    std::iter::repeat_with(empty_local_track_matches)
-        .take(count)
-        .collect()
-}
-
-async fn find_local_track_match(
-    http: &reqwest::Client,
-    resolver: &alternate::Resolver,
-    track: LocalPlaylistTrack,
-) -> (LocalTrackMatches, bool) {
-    let mut reply = empty_local_track_matches();
-    let missing_title = track.title.trim().is_empty();
-    let title = if missing_title {
-        let Some(url) = track.spotify_id.as_deref().and_then(spotify_track_url) else {
-            return (reply, true);
-        };
-        let Some(title) = spotify_oembed_title(http, &url).await else {
-            return (reply, true);
-        };
-        title
-    } else {
-        track.title
-    };
-    let query = alternate::TrackQuery {
-        title,
-        artists: track
-            .artist
-            .filter(|artist| !artist.trim().is_empty())
-            .into_iter()
-            .collect(),
-        duration_ms: track.duration_ms,
-    };
-    let found = resolver.search(&query, LOCAL_MATCH_REVIEW_SCORE).await;
-    let failed = found.is_err();
-    if let Ok(mut candidates) = found {
-        candidates.retain(|candidate| youtube_music_url(&candidate.id).is_some());
-        let assessment = alternate::assess_match(&query, candidates);
-        if !missing_title && !query.artists.is_empty() {
-            reply.selected = assessment.selected;
-        }
-        reply.candidates = assessment.candidates;
-    }
-    if missing_title {
-        reply.title = Some(query.title);
-    }
-    (reply, failed)
-}
-
-async fn spotify_oembed_title(http: &reqwest::Client, url: &str) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct SpotifyEmbed {
-        title: String,
-    }
-
-    let embed: SpotifyEmbed = http
-        .get("https://open.spotify.com/oembed")
-        .query(&[("url", url)])
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let title = embed.title.trim();
-    (!title.is_empty()).then(|| title.to_owned())
 }
 
 fn web_sign_in_error(source: ApiSource, error: &ApiError) -> String {
