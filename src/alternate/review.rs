@@ -25,11 +25,12 @@ enum TitleFit {
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum Channel {
-    OtherArtist,
+enum ArtistFit {
     Unattributed,
     Credited,
+    TitleCredit,
     Expected,
+    Corroborated,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -47,20 +48,18 @@ struct Attribution {
 
 struct Evidence {
     automatic: bool,
-    channel: Channel,
+    artist_fit: ArtistFit,
     title: TitleFit,
     duration_gap: Option<u32>,
     attribution: Option<Attribution>,
-    channel_artists: Vec<usize>,
-    joint_credit: bool,
 }
 
 impl Evidence {
     fn rank(&self) -> impl Ord + use<> {
         (
             self.automatic,
-            self.joint_credit,
-            self.channel,
+            self.automatic && self.duration_gap.is_some(),
+            self.artist_fit,
             self.attribution.as_ref().map(|credit| credit.source),
             self.title >= TitleFit::Decorated,
             self.duration_gap.map(Reverse),
@@ -69,8 +68,7 @@ impl Evidence {
     }
 
     fn near_tie(&self, other: &Self) -> bool {
-        self.channel == other.channel
-            && self.joint_credit == other.joint_credit
+        self.artist_fit == other.artist_fit
             && other.title >= TitleFit::Decorated
             && match (self.duration_gap, other.duration_gap) {
                 (Some(left), Some(right)) => left.abs_diff(right) <= 1_500,
@@ -110,7 +108,6 @@ struct TitledCredit<'a> {
 struct ArtistKey {
     name: String,
     compact: String,
-    parts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -281,15 +278,10 @@ fn rank_candidates(left: (&Candidate, &Evidence), right: (&Candidate, &Evidence)
 fn strongest<'c, 'e>(
     track: &ExpectedTrack,
     conflicts: &BTreeSet<String>,
-    mut candidates: impl Iterator<Item = (&'c Candidate, &'e Evidence)> + Clone,
+    candidates: impl Iterator<Item = (&'c Candidate, &'e Evidence)> + Clone,
 ) -> Option<&'c Candidate> {
-    if !conflicts.is_empty()
-        && candidates
-            .clone()
-            .any(|(candidate, _)| conflicts.contains(candidate.id.trim()))
-    {
-        return None;
-    }
+    let mut candidates =
+        candidates.filter(|(candidate, _)| !conflicts.contains(candidate.id.trim()));
     if track.artists.is_empty() {
         return agreeing_uploads(track, candidates);
     }
@@ -299,14 +291,21 @@ fn strongest<'c, 'e>(
         .min_by(|&left, &right| rank_candidates(left, right))?;
     (!candidates.any(|(other, other_score)| {
         other.id.trim() != best.id.trim()
-            && (score.near_tie(other_score)
-                || (!score.joint_credit
-                    && !other_score.channel_artists.is_empty()
-                    && score.channel_artists != other_score.channel_artists
-                    && (track.close(other_score.duration_gap)
-                        || other_score.duration_gap.is_none())))
+            && score.near_tie(other_score)
+            && !(matches!(
+                score.artist_fit,
+                ArtistFit::TitleCredit | ArtistFit::Corroborated
+            ) && other_score.automatic
+                && consistent_recording_metadata(best, other))
     }))
     .then_some(best)
+}
+
+fn consistent_recording_metadata(left: &Candidate, right: &Candidate) -> bool {
+    recording_year(&left.title) == recording_year(&right.title)
+        && valid_duration(left.duration_ms)
+            .zip(valid_duration(right.duration_ms))
+            .is_none_or(|(left, right)| left.abs_diff(right) <= close_gap(left.min(right)))
 }
 
 fn agreeing_uploads<'c, 'e>(
@@ -360,22 +359,29 @@ fn agreeing_uploads<'c, 'e>(
 
 impl ExpectedTrack {
     fn new(query: &TrackQuery) -> Self {
-        let mut artists: Vec<_> = query
+        let mut names: Vec<_> = query
             .artists
             .iter()
-            .filter_map(|artist| {
-                let name = fold(artist);
-                if name.is_empty() {
-                    return None;
-                }
-                Some(ArtistKey {
-                    compact: compact(&name),
-                    parts: artist_parts(artist)
-                        .map(fold)
-                        .filter(|part| !part.is_empty() && *part != name)
-                        .collect(),
-                    name,
-                })
+            .map(|artist| fold(artist))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !names.is_empty()
+            && let Some(feature) =
+                title_forms(&query.title, true).find_map(|form| form.removed_feature)
+            && !names.contains(&fold(feature))
+            && label(&fold(feature)) != Label::Version
+        {
+            names.extend(
+                artist_parts(feature)
+                    .map(fold)
+                    .filter(|name| !name.is_empty()),
+            );
+        }
+        let mut artists: Vec<_> = names
+            .into_iter()
+            .map(|name| ArtistKey {
+                compact: compact(&name),
+                name,
             })
             .collect();
         artists.sort_by(|left, right| left.name.cmp(&right.name));
@@ -395,51 +401,45 @@ impl ExpectedTrack {
             .duration
             .zip(valid_duration(candidate.duration_ms))
             .map(|(expected, actual)| expected.abs_diff(actual));
-        let channel_artists = if self.artists.len() > 1 {
-            self.channel_artists(&candidate.uploader)
+        let (title, artist_fit, attribution, channel_conflict) = if self.artists.is_empty() {
+            let (title, attribution) = self.upload_credit(candidate)?;
+            (title, ArtistFit::Unattributed, attribution, false)
         } else {
-            Vec::new()
+            let channel = self.channel_artists(&candidate.uploader);
+            let (title, artist_fit) =
+                self.title_fit(&candidate.title, channel.as_deref().unwrap_or_default())?;
+            if channel.is_none() && artist_fit != ArtistFit::TitleCredit {
+                return None;
+            }
+            (title, artist_fit, None, channel.is_none())
         };
-        let joint_credit = channel_artists.len() > 1 && channel_artists.len() == self.artists.len();
-        let channel = if joint_credit {
-            Channel::Expected
-        } else {
-            self.channel(&candidate.uploader)
-        };
-        if channel == Channel::OtherArtist
-            || self
-                .duration
-                .zip(duration_gap)
-                .is_some_and(|(expected, gap)| {
-                    let limit = if channel >= Channel::Credited {
-                        (expected / 5).clamp(8_000, 45_000)
-                    } else {
-                        (expected / 8).clamp(5_000, 30_000)
-                    };
-                    gap > limit
-                })
+        if self
+            .duration
+            .zip(duration_gap)
+            .is_some_and(|(expected, gap)| {
+                let limit = if artist_fit >= ArtistFit::Credited {
+                    (expected / 5).clamp(8_000, 45_000)
+                } else {
+                    (expected / 8).clamp(5_000, 30_000)
+                };
+                gap > limit
+            })
         {
             return None;
         }
-        let (title, attribution) = if self.artists.is_empty() {
-            self.upload_credit(candidate)?
-        } else {
-            (
-                self.title_fit(&candidate.title, channel, &channel_artists)?,
-                None,
-            )
-        };
         Some(Evidence {
-            automatic: channel == Channel::Expected
-                && (self.artists.len() <= 1 || !channel_artists.is_empty())
+            automatic: !channel_conflict
                 && title >= TitleFit::Decorated
-                && self.close(duration_gap),
-            channel,
+                && artist_fit >= ArtistFit::TitleCredit
+                && match (self.duration, duration_gap) {
+                    (Some(expected), Some(gap)) => gap <= (expected / 18).clamp(2_000, 12_000),
+                    (Some(_), None) => artist_fit != ArtistFit::Expected,
+                    (None, _) => true,
+                },
+            artist_fit,
             title,
             duration_gap,
             attribution,
-            channel_artists,
-            joint_credit,
         })
     }
 
@@ -450,144 +450,131 @@ impl ExpectedTrack {
     }
 
     fn artist_index(&self, name: &str) -> Option<usize> {
-        self.artists.iter().position(|artist| artist.name == name)
+        if let Some(index) = self.artists.iter().position(|artist| artist.name == name) {
+            return Some(index);
+        }
+        let name = compact(name);
+        if name.chars().count() < 4 {
+            return None;
+        }
+        let mut matches = self
+            .artists
+            .iter()
+            .enumerate()
+            .filter(|(_, artist)| artist.compact == name);
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
     }
 
-    fn exact_artist_credits(&self, raw: &str, name: &str) -> Option<Vec<usize>> {
-        if let Some(index) = self.artist_index(name) {
-            return Some(vec![index]);
-        }
-        let mut credits = artist_parts(raw)
-            .map(|part| self.artist_index(&fold(part)))
-            .collect::<Option<Vec<_>>>()?;
+    fn artist_credits(&self, raw: &str) -> Option<Vec<usize>> {
+        let named = |text| {
+            if let Some(index) = self.artist_index(&fold(text)) {
+                Some(vec![index])
+            } else {
+                artist_parts(text)
+                    .map(|part| self.artist_index(&fold(part)))
+                    .collect::<Option<Vec<_>>>()
+            }
+        };
+        let mut credits = if let Some((base, guest)) = enclosed_suffix(raw.trim())
+            && let Some(guest) = feature_name(guest)
+            && !base.trim().is_empty()
+        {
+            let mut credits = named(base)?;
+            credits.extend(named(guest)?);
+            credits
+        } else {
+            named(raw)?
+        };
         credits.sort_unstable();
         credits.dedup();
         (!credits.is_empty()).then_some(credits)
     }
 
-    fn channel_artists(&self, uploader: &str) -> Vec<usize> {
+    fn channel_artists(&self, uploader: &str) -> Option<Vec<usize>> {
         let uploader = uploader.trim();
-        if let Some(index) = self.artist_index(&fold(uploader)) {
-            return vec![index];
-        }
-        let raw = topic_artist(uploader)
-            .or_else(|| {
-                let (base, suffix) = uploader.rsplit_once(char::is_whitespace)?;
-                suffix
-                    .eq_ignore_ascii_case("vevo")
-                    .then_some(base.trim_end())
-            })
-            .unwrap_or(uploader);
-        let name = fold(raw);
-        if let Some(credits) = self.exact_artist_credits(raw, &name) {
-            return credits;
-        }
-        let compact_name = compact(if raw == uploader {
-            vevo_artist(&name).unwrap_or(&name)
-        } else {
-            &name
-        });
-        let mut matches = self
-            .artists
-            .iter()
-            .enumerate()
-            .filter(|(_, artist)| artist.compact == compact_name);
-        if let Some((index, _)) = matches.next()
-            && matches.next().is_none()
-        {
-            return vec![index];
-        }
-        Vec::new()
-    }
-
-    fn artist_fit(&self, raw: &str, name: &str) -> Channel {
-        if name.is_empty() {
-            return Channel::Unattributed;
-        }
-        if self.artists.iter().any(|artist| artist.name == name) {
-            return Channel::Expected;
-        }
-        let compact_name = compact(name);
-        if self.artists.iter().any(|artist| {
-            artist.compact == compact_name || artist.parts.iter().any(|part| part == name)
-        }) || artist_parts(raw)
-            .map(fold)
-            .any(|part| self.artists.iter().any(|artist| artist.name == part))
-        {
-            Channel::Credited
-        } else {
-            Channel::Unattributed
-        }
-    }
-
-    fn channel(&self, uploader: &str) -> Channel {
-        if self.artists.is_empty() {
-            return Channel::Unattributed;
-        }
-        let uploader = uploader.trim();
-        let name = fold(uploader);
-        let direct = self.artist_fit(uploader, &name);
-        if direct == Channel::Expected {
-            return direct;
+        if let Some(artists) = self.artist_credits(uploader) {
+            return Some(artists);
         }
         if let Some(base) = topic_artist(uploader) {
-            let fit = self.artist_fit(base, &fold(base));
-            return if fit >= Channel::Credited {
-                fit
-            } else {
-                Channel::OtherArtist
-            };
+            return self.artist_credits(base);
         }
+        let name = fold(uploader);
         if let Some(base) = vevo_artist(&name) {
-            let spaced = name.ends_with(" vevo");
-            if !spaced && self.artists.iter().any(|artist| artist.compact == base) {
-                return Channel::Expected;
-            }
-            let fit = self.artist_fit(base, base);
-            if fit >= Channel::Credited {
-                return fit;
-            }
-            if spaced || uploader.ends_with("VEVO") {
-                return Channel::OtherArtist;
+            let artists = self.artist_credits(base);
+            if artists.is_some() || name.ends_with(" vevo") || uploader.ends_with("VEVO") {
+                return artists;
             }
         }
-        direct
+        if let Some(base) = name.strip_suffix(" official artist channel") {
+            return self.artist_credits(base);
+        }
+        Some(
+            [" official channel", " official"]
+                .iter()
+                .find_map(|suffix| self.artist_credits(name.strip_suffix(suffix)?))
+                .or_else(|| {
+                    uploader.strip_prefix('@')?;
+                    self.artist_credits(name.strip_suffix("official")?)
+                })
+                .unwrap_or_default(),
+        )
     }
 
-    fn title_fit(
-        &self,
-        title: &str,
-        channel: Channel,
-        channel_artists: &[usize],
-    ) -> Option<TitleFit> {
-        let artist_channel = channel >= Channel::Credited;
-        let direct = self.compare_title(title, artist_channel, None);
-        if direct == Some(TitleFit::Exact) {
+    fn artist_fit(&self, channel: &[usize], credit: &[usize]) -> ArtistFit {
+        if channel.len() == self.artists.len() {
+            ArtistFit::Expected
+        } else if credit.len() == self.artists.len() {
+            ArtistFit::TitleCredit
+        } else if !channel.is_empty() || !credit.is_empty() {
+            ArtistFit::Credited
+        } else {
+            ArtistFit::Unattributed
+        }
+    }
+
+    fn title_fit(&self, title: &str, channel: &[usize]) -> Option<(TitleFit, ArtistFit)> {
+        let direct = self.compare_title(title, channel, None).map(|fit| {
+            let credit = self.with_featured(title, channel.to_vec());
+            (fit, self.artist_fit(channel, &credit))
+        });
+        if direct == Some((TitleFit::Exact, ArtistFit::Expected)) {
             return direct;
         }
         direct.max(
             credited_titles(title)
                 .filter_map(|credit| {
-                    let name = fold(credit.artist);
-                    let exact = if channel_artists.is_empty() {
-                        let fit = self.artist_fit(credit.artist, &name);
-                        if fit < Channel::Credited {
-                            return None;
-                        }
-                        fit == Channel::Expected
+                    let artists = self.artist_credits(credit.artist)?;
+                    let named = self.with_featured(credit.recording, artists);
+                    let fit = self.compare_credit(&credit, &named)?;
+                    let artist_fit = if named.len() != self.artists.len() {
+                        ArtistFit::Credited
+                    } else if channel.len() == self.artists.len() {
+                        ArtistFit::Corroborated
                     } else {
-                        let artists = self.exact_artist_credits(credit.artist, &name)?;
-                        artists == channel_artists
+                        ArtistFit::TitleCredit
                     };
-                    self.compare_credit(&credit, artist_channel)
-                        .map(|title| if exact { title } else { TitleFit::Tentative })
+                    Some((fit, artist_fit))
                 })
                 .max(),
         )
     }
 
-    fn compare_credit(&self, credit: &TitledCredit<'_>, artist_channel: bool) -> Option<TitleFit> {
-        self.compare_title(credit.recording, artist_channel, credit.removed_year)
+    fn with_featured(&self, recording: &str, mut artists: Vec<usize>) -> Vec<usize> {
+        if !artists.is_empty()
+            && let Some(feature) = title_forms(recording, true)
+                .find_map(|form| form.removed_feature)
+                .and_then(|name| self.artist_credits(name))
+        {
+            artists.extend(feature);
+            artists.sort_unstable();
+            artists.dedup();
+        }
+        artists
+    }
+
+    fn compare_credit(&self, credit: &TitledCredit<'_>, artists: &[usize]) -> Option<TitleFit> {
+        self.compare_title(credit.recording, artists, credit.removed_year)
             .map(|fit| {
                 if credit.decorated {
                     fit.min(TitleFit::Decorated)
@@ -609,7 +596,7 @@ impl ExpectedTrack {
         } else {
             (name, Source::Credited, false)
         };
-        let direct = self.compare_title(&candidate.title, false, None);
+        let direct = self.compare_title(&candidate.title, &[], None);
         if artist.is_empty() {
             return direct.map(|fit| (fit, None));
         }
@@ -619,7 +606,7 @@ impl ExpectedTrack {
                 if name != artist && !(packed && compact(&name) == artist) {
                     return None;
                 }
-                let fit = self.compare_credit(&credit, false)?;
+                let fit = self.compare_credit(&credit, &[])?;
                 Some((
                     fit,
                     name,
@@ -651,7 +638,7 @@ impl ExpectedTrack {
     fn compare_title(
         &self,
         raw: &str,
-        expected_channel: bool,
+        credited_artists: &[usize],
         removed_year: Option<u16>,
     ) -> Option<TitleFit> {
         let mut best = None;
@@ -659,24 +646,41 @@ impl ExpectedTrack {
             let text = fold(form.stem);
             let mark = form.tail.map_or(Label::Other, |tail| tail.label);
             let feature = form.removed_feature.map(fold);
+            let featuring = form
+                .removed_feature
+                .and_then(|name| self.artist_credits(name));
             for (expected_depth, key) in self.titles.iter().enumerate() {
-                if key.text != text
-                    || key
-                        .removed_feature
-                        .as_ref()
-                        .zip(feature.as_ref())
-                        .is_some_and(|(expected, actual)| expected != actual)
-                {
+                if key.text != text {
                     continue;
                 }
+                let feature_matches = match (key.removed_feature.as_deref(), feature.as_deref()) {
+                    (Some(expected), Some(actual)) => {
+                        if fold(expected) != actual
+                            && (featuring.is_none() || self.artist_credits(expected) != featuring)
+                        {
+                            continue;
+                        }
+                        true
+                    }
+                    (Some(expected), None) => {
+                        self.artist_credits(expected).is_some_and(|artists| {
+                            artists.iter().all(|index| credited_artists.contains(index))
+                        })
+                    }
+                    (None, Some(_)) => featuring.is_some(),
+                    (None, None) => true,
+                };
                 let year_conflict = key
                     .removed_year
                     .zip(form.removed_year.or(removed_year))
                     .is_some_and(|(expected, actual)| expected != actual);
-                let fit = if key.mark != mark
+                let version_punctuation = matches!(
+                    (key.mark, mark),
+                    (Label::Version, Label::Other) | (Label::Other, Label::Version)
+                );
+                let fit = if !(key.mark == mark || version_punctuation)
                     || year_conflict
-                    || key.removed_feature.is_some()
-                    || feature.is_some()
+                    || !feature_matches
                 {
                     TitleFit::Tentative
                 } else if depth + expected_depth == 0 {
@@ -686,7 +690,7 @@ impl ExpectedTrack {
                 };
                 best = best.max(Some(fit));
             }
-            if expected_channel
+            if !credited_artists.is_empty()
                 && best.is_none()
                 && feature.is_none()
                 && let Some(Suffix {
@@ -762,17 +766,51 @@ fn credited_titles(title: &str) -> impl Iterator<Item = TitledCredit<'_>> {
         .flat_map(|(depth, form)| {
             separators(form.stem)
                 .take(8)
-                .flat_map(move |(left, right)| {
-                    let credit = move |recording, artist| TitledCredit {
-                        recording,
-                        artist,
-                        removed_year: form.removed_year,
-                        decorated: depth != 0,
-                    };
-                    std::iter::once(credit(right, left)).chain(
-                        (!ambiguous_credit_suffix(&fold(right))).then(|| credit(left, right)),
-                    )
+                .flat_map(|(left, right)| {
+                    std::iter::once((right, left)).chain(reverse_credit(left, right))
                 })
+                .chain(
+                    enclosed_suffix(form.stem)
+                        .and_then(|(left, right)| reverse_credit(left, right)),
+                )
+                .chain(quoted_title(form.stem))
+                .chain(bylines(form.stem).take(4))
+                .map(move |(recording, artist)| TitledCredit {
+                    recording,
+                    artist,
+                    removed_year: form.removed_year,
+                    decorated: depth != 0,
+                })
+        })
+}
+
+fn reverse_credit<'a>(left: &'a str, right: &'a str) -> Option<(&'a str, &'a str)> {
+    (!ambiguous_credit_suffix(&fold(right))).then_some((left, right))
+}
+
+fn quoted_title(title: &str) -> Option<(&str, &str)> {
+    let (open, close) = match title.chars().next_back()? {
+        '"' => ('"', '"'),
+        '”' => ('“', '”'),
+        '»' => ('«', '»'),
+        '」' => ('「', '」'),
+        _ => return None,
+    };
+    let line = title.strip_suffix(close)?;
+    let (artist, recording) = line.split_once(open)?;
+    (!artist.trim().is_empty() && !recording.trim().is_empty()).then_some((recording, artist))
+}
+
+fn bylines(title: &str) -> impl Iterator<Item = (&str, &str)> {
+    title
+        .match_indices(char::is_whitespace)
+        .filter_map(|(i, _)| {
+            let (recording, tail) = title.split_at(i);
+            let (marker, artist) = tail.trim_start().split_once(char::is_whitespace)?;
+            if !marker.eq_ignore_ascii_case("by") || artist.trim().is_empty() {
+                return None;
+            }
+            reverse_credit(recording, artist)
         })
 }
 
@@ -790,7 +828,7 @@ fn title_keys(title: &str, features: bool) -> Vec<TitleKey> {
                 text,
                 mark: form.tail.map_or(Label::Other, |tail| tail.label),
                 removed_year: form.removed_year,
-                removed_feature: form.removed_feature.map(fold),
+                removed_feature: form.removed_feature.map(str::to_owned),
             })
         })
         .collect()
@@ -828,19 +866,16 @@ fn title_forms(title: &str, features: bool) -> impl Iterator<Item = TitleForm<'_
 
 fn suffix(title: &str) -> Option<Suffix<'_>> {
     let enclosed = enclosed_suffix(title);
-    let structural = enclosed.or_else(|| separators(title).last());
-    let (base, tail) = structural.or_else(|| inline_feature(title))?;
-    let mut label = label(&fold(tail));
-    let feature = if label == Label::Other {
-        feature_name(tail)
-    } else {
-        None
+    let structural = enclosed
+        .or_else(|| separators(title).last())
+        .map(|(base, tail)| {
+            let (label, feature) = suffix_label(tail);
+            (base, label, feature)
+        });
+    let (base, label, feature) = match structural {
+        Some(tail) if tail.1 != Label::Other || enclosed.is_some() => tail,
+        _ => inline_suffix(title).or(structural)?,
     };
-    if feature.is_some() {
-        label = Label::Feature;
-    } else if structural.is_none() {
-        return None;
-    }
     let mut base = base.trim_end();
     if enclosed.is_some()
         && matches!(label, Label::Presentation | Label::Remaster(_))
@@ -871,10 +906,38 @@ fn feature_name(tail: &str) -> Option<&str> {
     (feature_word(marker) && !name.is_empty()).then_some(name)
 }
 
-fn inline_feature(title: &str) -> Option<(&str, &str)> {
-    title.match_indices(char::is_whitespace).find_map(|(i, _)| {
-        let (base, tail) = title.split_at(i);
-        feature_name(tail).map(|_| (base, tail))
+fn suffix_label(tail: &str) -> (Label, Option<&str>) {
+    if let Some(feature) = feature_name(tail) {
+        (Label::Feature, Some(feature))
+    } else {
+        (label(&fold(tail)), None)
+    }
+}
+
+fn inline_suffix(title: &str) -> Option<(&str, Label, Option<&str>)> {
+    let presentation = title
+        .match_indices(char::is_whitespace)
+        .rev()
+        .take(7)
+        .filter_map(|(i, _)| {
+            let (base, tail) = title.split_at(i);
+            let text = fold(tail);
+            (text.contains(' ') && decoration(&text) == Some(Label::Presentation)).then_some((
+                base,
+                Label::Presentation,
+                None,
+            ))
+        })
+        .last();
+    presentation.or_else(|| {
+        title.match_indices(char::is_whitespace).find_map(|(i, _)| {
+            let (base, tail) = title.split_at(i);
+            let feature = feature_name(tail)?;
+            separators(feature)
+                .next()
+                .is_none()
+                .then_some((base, Label::Feature, Some(feature)))
+        })
     })
 }
 
@@ -916,7 +979,11 @@ fn separators(text: &str) -> impl Iterator<Item = (&str, &str)> {
             Some((index, ch, outside))
         })
         .filter_map(|(index, ch, outside)| {
-            if !outside || !matches!(ch, '-' | '－' | '−' | '–' | '—' | '|' | '｜' | ':' | '：')
+            if !outside
+                || !matches!(
+                    ch,
+                    '-' | '－' | '−' | '–' | '—' | '|' | '｜' | ':' | '：' | '/' | '／'
+                )
             {
                 return None;
             }
@@ -924,6 +991,9 @@ fn separators(text: &str) -> impl Iterator<Item = (&str, &str)> {
             let right = &text[index + ch.len_utf8()..];
             let delimiter = match ch {
                 '-' | '－' | '−' => {
+                    left.ends_with(char::is_whitespace) || right.starts_with(char::is_whitespace)
+                }
+                '/' | '／' => {
                     left.ends_with(char::is_whitespace) && right.starts_with(char::is_whitespace)
                 }
                 ':' | '：' => right.starts_with(char::is_whitespace),
@@ -960,6 +1030,7 @@ fn version_word(word: &str) -> bool {
             | "mashup"
             | "slowed"
             | "nightcore"
+            | "bootleg"
             | "rerecorded"
     )
 }
@@ -967,7 +1038,12 @@ fn version_word(word: &str) -> bool {
 fn version_phrase(text: &str) -> bool {
     matches!(
         text,
-        "radio edit" | "extended mix" | "sped up" | "re recorded"
+        "radio edit"
+            | "extended mix"
+            | "sped up"
+            | "re recorded"
+            | "clean version"
+            | "explicit version"
     )
 }
 
@@ -1008,7 +1084,13 @@ fn presentation(text: &str) -> bool {
             | "music video"
             | "lyrics"
             | "lyric video"
+            | "lyrics video"
             | "official lyric video"
+            | "official lyrics video"
+            | "audio only"
+            | "audio"
+            | "visualizer"
+            | "visualiser"
             | "official visualizer"
             | "official visualiser"
     )

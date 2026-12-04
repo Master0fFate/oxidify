@@ -148,10 +148,13 @@ groups. **Matched** means a recording is saved. The matcher used for
 pasted tracks ignores labels such as **HD**, **Official Video**, and
 **2024 Remaster** when checking titles, but keeps live, acoustic, remix,
 cover, and karaoke versions distinct. It checks artist credits and any
-known length. **Needs review** means
-YouTube has likely candidates but none is certain. **Not found** means
-nothing relevant came back. **Not searched** means YouTube was too busy to
-answer; Oxidify retries those a few times with pauses and the rest are
+known length. A video title that matches the known artist credits can match
+when a label or promoter uploaded it or the length is missing. A Topic or
+VEVO channel naming a different artist still needs review, even if the
+length matches. **Needs review** means YouTube has likely candidates but
+none is certain. **Not found** means nothing relevant came back.
+**Not searched** means YouTube was too busy to answer; Oxidify retries
+those a few times with pauses and the rest are
 searched again the next time you choose **Find matches**. Open **Recordings**
 to see saved matches and songs that need attention, or click **Choose recording** next to a song to
 open its suggestions directly. Choose **Use this recording** to save one or
