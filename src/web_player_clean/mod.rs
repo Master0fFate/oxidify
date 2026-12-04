@@ -83,12 +83,38 @@ impl ImportStage {
         Self { source, phase }
     }
 
-    fn report(self, reason: &'static str) {
-        log::warn!(
+    fn log(self, level: log::Level, reason: &'static str) {
+        log::log!(
+            level,
             "Spotify web import: stage={}/{} reason={reason}",
             self.source,
             self.phase
         );
+    }
+
+    fn info(self, reason: &'static str) {
+        self.log(log::Level::Info, reason);
+    }
+
+    fn report(self, reason: &'static str) {
+        self.log(log::Level::Warn, reason);
+    }
+
+    fn read_finished<T>(self, result: Result<T, Error>) -> Result<T, Error> {
+        match &result {
+            Ok(_) => self.info("fetched"),
+            Err(error) => self.report(match error {
+                Error::SignedOut => "signed_out",
+                Error::Denied => "denied",
+                Error::RateLimited => "rate_limited",
+                Error::Network => "network",
+                Error::Unavailable => "unavailable",
+                Error::Incomplete => "incomplete",
+                Error::TooLarge => "too_large",
+                Error::InvalidPlaylist => "invalid_playlist",
+            }),
+        }
+        result
     }
 
     fn incomplete(self, reason: &'static str) -> Error {
@@ -316,36 +342,65 @@ impl Session {
     }
 
     pub async fn library(&self) -> Result<Vec<Playlist>, Error> {
-        self.while_active(async {
-            let partner = self.partner_library().await;
-            match partner {
-                Ok(playlists) if !playlists.is_empty() => Ok(playlists),
-                Ok(_) | Err(Error::Unavailable) => self.api_library().await,
-                Err(error) => Err(error),
-            }
-        })
-        .await
+        let stage = ImportStage::new("library", "read");
+        stage.info("started");
+        let result = self
+            .while_active(async {
+                let partner = self.partner_library().await;
+                match partner {
+                    Ok(playlists) if !playlists.is_empty() => Ok(playlists),
+                    Ok(_) => {
+                        UnversionedSource::PartnerLibrary
+                            .stage("read")
+                            .info("fallback_empty");
+                        self.api_library().await
+                    }
+                    Err(Error::Unavailable) => {
+                        UnversionedSource::PartnerLibrary
+                            .stage("read")
+                            .info("fallback_unavailable");
+                        self.api_library().await
+                    }
+                    Err(error) => Err(error),
+                }
+            })
+            .await;
+        stage.read_finished(result)
     }
 
     pub async fn playlist(&self, id: &str, max_tracks: usize) -> Result<ImportedPlaylist, Error> {
-        if id != LIKED_SONGS_ID && !spotify_id(id) {
-            return Err(Error::InvalidPlaylist);
+        let liked = id == LIKED_SONGS_ID;
+        let stage = ImportStage::new(if liked { "liked" } else { "playlist" }, "read");
+        stage.info("started");
+        if !liked && !spotify_id(id) {
+            return stage.read_finished(Err(Error::InvalidPlaylist));
         }
         let cap = max_tracks.min(MAX_ROWS);
-        self.while_active(async {
-            if id == LIKED_SONGS_ID {
-                match self.partner_liked(cap).await {
-                    Err(Error::Unavailable) => self.api_liked(cap).await,
-                    result => result,
+        let result = self
+            .while_active(async {
+                if liked {
+                    match self.partner_liked(cap).await {
+                        Err(Error::Unavailable) => {
+                            UnversionedSource::PartnerLiked
+                                .stage("read")
+                                .info("fallback_unavailable");
+                            self.api_liked(cap).await
+                        }
+                        result => result,
+                    }
+                } else {
+                    match self.partner_playlist(id, cap).await {
+                        Err(Error::Unavailable) => {
+                            ImportStage::new("partner_playlist", "read")
+                                .info("fallback_unavailable");
+                            self.api_playlist(id, cap).await
+                        }
+                        result => result,
+                    }
                 }
-            } else {
-                match self.partner_playlist(id, cap).await {
-                    Err(Error::Unavailable) => self.api_playlist(id, cap).await,
-                    result => result,
-                }
-            }
-        })
-        .await
+            })
+            .await;
+        stage.read_finished(result)
     }
 
     async fn while_active<T>(
@@ -1361,6 +1416,7 @@ impl Session {
             let page = Some((collection.offset, PAGE));
             let data = match self.api(source, page, stage).await {
                 Err(Error::Unavailable) if collection.offset == 0 && source == current => {
+                    stage.info("fallback_legacy_items");
                     source = &classic;
                     self.api(source, page, stage).await?
                 }
@@ -1467,8 +1523,12 @@ impl UnversionedSource {
             let identity = match self {
                 Self::PartnerLibrary => partner_library_identity(row),
                 Self::ApiLibrary => api_library_identity(row),
-                Self::PartnerLiked => partner_liked_identity(row),
-                Self::ApiLiked => api_liked_identity(row),
+                Self::PartnerLiked => {
+                    partner_liked_identity(row).map_err(|error| error.incomplete(stage))?
+                }
+                Self::ApiLiked => {
+                    api_liked_identity(row).map_err(|error| error.incomplete(stage))?
+                }
             };
             match identity {
                 Some(RowIdentity::Imported(id)) => {
@@ -1594,38 +1654,51 @@ fn api_library_identity(row: &Value) -> Option<RowIdentity<'_>> {
     }
 }
 
-fn partner_liked_identity(row: &Value) -> Option<RowIdentity<'_>> {
-    if let Some((track, wrapper_uri)) = partner_track_data(row, "track").ok()? {
-        let (_, id) = graph_track_identity(track, wrapper_uri)?;
-        return Some(RowIdentity::Imported(id));
+fn partner_liked_identity(row: &Value) -> Result<Option<RowIdentity<'_>>, TrackRowError> {
+    if let Some((track, wrapper_uri)) = partner_track_data(row, "track")? {
+        let (_, id) =
+            graph_track_identity(track, wrapper_uri).ok_or(TrackRowError::IdentityInvalid)?;
+        return Ok(Some(RowIdentity::Imported(id)));
     }
-    row.pointer("/track/data/uri")
+    let identity = row
+        .pointer("/track/data/uri")
         .and_then(nonempty)
         .and_then(unsupported_media_identity)
         .or_else(|| {
             row.pointer("/track/_uri")
                 .and_then(nonempty)
                 .and_then(unsupported_media_identity)
-        })
+        });
+    Ok(identity)
 }
 
-fn api_liked_identity(row: &Value) -> Option<RowIdentity<'_>> {
-    if let Some(track) = api_track_data(row).ok()? {
-        let id = track.get("id").and_then(nonempty)?;
-        let uri = track.get("uri").and_then(nonempty)?;
-        return (uri_id(uri, "spotify:track:") == Some(id)).then_some(RowIdentity::Imported(id));
+fn api_liked_identity(row: &Value) -> Result<Option<RowIdentity<'_>>, TrackRowError> {
+    if let Some(track) = api_track_data(row)? {
+        let id = track
+            .get("id")
+            .and_then(nonempty)
+            .ok_or(TrackRowError::IdentityInvalid)?;
+        let uri = track
+            .get("uri")
+            .and_then(nonempty)
+            .ok_or(TrackRowError::IdentityInvalid)?;
+        if uri_id(uri, "spotify:track:") != Some(id) {
+            return Err(TrackRowError::IdentityInvalid);
+        }
+        return Ok(Some(RowIdentity::Imported(id)));
     }
-    let item = api_row_item(row)?;
-    if let Some(uri) = item.get("uri").and_then(nonempty) {
-        return unsupported_media_identity(uri);
-    }
-    let kind = item.get("type").and_then(nonempty)?;
-    let id = item
-        .get("id")
-        .and_then(nonempty)
-        .filter(|id| spotify_id(id))?;
-    matches!(kind, "episode" | "chapter" | "audiobook")
-        .then_some(RowIdentity::Unsupported(kind, id))
+    Ok(api_row_item(row).and_then(|item| {
+        if let Some(uri) = item.get("uri").and_then(nonempty) {
+            return unsupported_media_identity(uri);
+        }
+        let kind = item.get("type").and_then(nonempty)?;
+        let id = item
+            .get("id")
+            .and_then(nonempty)
+            .filter(|id| spotify_id(id))?;
+        matches!(kind, "episode" | "chapter" | "audiobook")
+            .then_some(RowIdentity::Unsupported(kind, id))
+    }))
 }
 
 fn require_page(
@@ -1782,6 +1855,36 @@ enum TrackRows {
     ApiPlaylist,
 }
 
+enum TrackRowError {
+    ItemMissing,
+    TypeUnrecognized,
+    Unavailable,
+    RestrictionPresent,
+    IdentityInvalid,
+    NameInvalid,
+    DurationInvalid,
+    ArtistsInvalid,
+    SchemaInvalid,
+    SkippedTypeConflict,
+}
+
+impl TrackRowError {
+    fn incomplete(self, stage: ImportStage) -> Error {
+        stage.incomplete(match self {
+            Self::ItemMissing => "track_item_missing",
+            Self::TypeUnrecognized => "track_type_unrecognized",
+            Self::Unavailable => "track_unavailable",
+            Self::RestrictionPresent => "track_restriction_present",
+            Self::IdentityInvalid => "track_identity_invalid",
+            Self::NameInvalid => "track_name_invalid",
+            Self::DurationInvalid => "track_duration_invalid",
+            Self::ArtistsInvalid => "track_artists_invalid",
+            Self::SchemaInvalid => "track_schema_invalid",
+            Self::SkippedTypeConflict => "track_skipped_type_conflict",
+        })
+    }
+}
+
 impl TrackCollection {
     fn add(
         &mut self,
@@ -1809,7 +1912,7 @@ impl TrackCollection {
                 TrackRows::Playlist => partner_item(row, "itemV2"),
                 TrackRows::ApiLiked | TrackRows::ApiPlaylist => api_item(row),
             }
-            .map_err(|error| stage.report_incomplete(error, "invalid_track_row"))?;
+            .map_err(|error| error.incomplete(stage))?;
             if matches!(layout, TrackRows::Playlist)
                 && let Some(uid) = row.get("uid").and_then(nonempty)
                 && !self.seen_uids.insert(uid.to_owned())
@@ -1849,7 +1952,7 @@ fn skipped_type(kind: &str) -> bool {
     )
 }
 
-fn partner_item(row: &Value, field: &str) -> Result<Option<Track>, Error> {
+fn partner_item(row: &Value, field: &str) -> Result<Option<Track>, TrackRowError> {
     partner_track_data(row, field)?
         .map(|(track, wrapper_uri)| graph_track(track, wrapper_uri))
         .transpose()
@@ -1858,8 +1961,8 @@ fn partner_item(row: &Value, field: &str) -> Result<Option<Track>, Error> {
 fn partner_track_data<'a>(
     row: &'a Value,
     field: &str,
-) -> Result<Option<(&'a Value, Option<&'a str>)>, Error> {
-    let wrapper = row.get(field).ok_or(Error::Incomplete)?;
+) -> Result<Option<(&'a Value, Option<&'a str>)>, TrackRowError> {
+    let wrapper = row.get(field).ok_or(TrackRowError::ItemMissing)?;
     match wrapper.get("__typename").and_then(Value::as_str) {
         Some("TrackResponseWrapper") | None => {}
         Some(
@@ -1868,29 +1971,32 @@ fn partner_track_data<'a>(
             | "PodcastOrAudiobookResponseWrapper",
         ) => return skip_partner_wrapper(wrapper),
         Some(kind) if skipped_type(kind) => return skip_partner_wrapper(wrapper),
-        _ => return Err(Error::Incomplete),
+        _ => return Err(TrackRowError::TypeUnrecognized),
     }
-    let track = wrapper.get("data").ok_or(Error::Incomplete)?;
+    let track = wrapper.get("data").ok_or(TrackRowError::ItemMissing)?;
     match track.get("__typename").and_then(Value::as_str) {
         Some("Track") => {
             if track
                 .pointer("/playability/playable")
                 .and_then(Value::as_bool)
                 == Some(false)
-                || track
-                    .get("restrictions")
-                    .is_some_and(|value| !value.is_null())
             {
-                return Err(Error::Incomplete);
+                return Err(TrackRowError::Unavailable);
+            }
+            if track
+                .get("restrictions")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(TrackRowError::RestrictionPresent);
             }
             Ok(Some((track, wrapper.get("_uri").and_then(nonempty))))
         }
         Some(kind) if skipped_type(kind) => skip_partner_wrapper(wrapper),
-        _ => Err(Error::Incomplete),
+        _ => Err(TrackRowError::TypeUnrecognized),
     }
 }
 
-fn skip_partner_wrapper(wrapper: &Value) -> Result<Option<(&Value, Option<&str>)>, Error> {
+fn skip_partner_wrapper(wrapper: &Value) -> Result<Option<(&Value, Option<&str>)>, TrackRowError> {
     if wrapper
         .get("_uri")
         .and_then(Value::as_str)
@@ -1910,7 +2016,7 @@ fn skip_partner_wrapper(wrapper: &Value) -> Result<Option<(&Value, Option<&str>)
                     .is_some_and(|uri| uri.starts_with("spotify:track:"))
         })
     {
-        return Err(Error::Incomplete);
+        return Err(TrackRowError::SkippedTypeConflict);
     }
     Ok(None)
 }
@@ -1927,25 +2033,27 @@ fn graph_track_identity<'a>(
     Some((uri, uri_id(uri, "spotify:track:")?))
 }
 
-fn graph_track(track: &Value, wrapper_uri: Option<&str>) -> Result<Track, Error> {
-    let (uri, id) = graph_track_identity(track, wrapper_uri).ok_or(Error::Incomplete)?;
+fn graph_track(track: &Value, wrapper_uri: Option<&str>) -> Result<Track, TrackRowError> {
+    let (uri, id) =
+        graph_track_identity(track, wrapper_uri).ok_or(TrackRowError::IdentityInvalid)?;
     let name = track
         .get("name")
         .and_then(nonempty)
-        .ok_or(Error::Incomplete)?;
+        .ok_or(TrackRowError::NameInvalid)?;
     let ms = track
         .pointer("/trackDuration/totalMilliseconds")
         .or_else(|| track.pointer("/duration/totalMilliseconds"));
-    let duration_ms = u32::try_from(integer(ms)?).map_err(|_| Error::Incomplete)?;
+    let ms = integer(ms).map_err(|_| TrackRowError::DurationInvalid)?;
+    let duration_ms = u32::try_from(ms).map_err(|_| TrackRowError::DurationInvalid)?;
     let artists = track
         .pointer("/artists/items")
         .and_then(Value::as_array)
-        .ok_or(Error::Incomplete)?
+        .ok_or(TrackRowError::ArtistsInvalid)?
         .iter()
         .map(graph_artist)
         .collect::<Result<Vec<_>, _>>()?;
     if artists.is_empty() {
-        return Err(Error::Incomplete);
+        return Err(TrackRowError::ArtistsInvalid);
     }
     let album = track
         .get("albumOfTrack")
@@ -1996,12 +2104,12 @@ fn graph_track(track: &Value, wrapper_uri: Option<&str>) -> Result<Track, Error>
     })
 }
 
-fn graph_artist(artist: &Value) -> Result<ArtistRef, Error> {
+fn graph_artist(artist: &Value) -> Result<ArtistRef, TrackRowError> {
     let uri = artist.get("uri").and_then(nonempty);
     let name = artist
         .pointer("/profile/name")
         .and_then(nonempty)
-        .ok_or(Error::Incomplete)?;
+        .ok_or(TrackRowError::ArtistsInvalid)?;
     Ok(ArtistRef {
         id: uri
             .and_then(|uri| uri_id(uri, "spotify:artist:"))
@@ -2019,10 +2127,10 @@ fn api_row_item(row: &Value) -> Option<&Value> {
     row.get("item").or_else(|| row.get("track"))
 }
 
-fn api_track_data(row: &Value) -> Result<Option<&Value>, Error> {
+fn api_track_data(row: &Value) -> Result<Option<&Value>, TrackRowError> {
     let track = api_row_item(row)
         .filter(|track| track.is_object())
-        .ok_or(Error::Incomplete)?;
+        .ok_or(TrackRowError::ItemMissing)?;
     if row.get("is_local").and_then(Value::as_bool) == Some(true)
         || track.get("is_local").and_then(Value::as_bool) == Some(true)
     {
@@ -2031,7 +2139,7 @@ fn api_track_data(row: &Value) -> Result<Option<&Value>, Error> {
             .and_then(Value::as_str)
             .is_some_and(|uri| uri.starts_with("spotify:track:"))
         {
-            return Err(Error::Incomplete);
+            return Err(TrackRowError::SkippedTypeConflict);
         }
         return Ok(None);
     }
@@ -2042,44 +2150,52 @@ fn api_track_data(row: &Value) -> Result<Option<&Value>, Error> {
                 .and_then(Value::as_str)
                 .is_some_and(|uri| uri.starts_with("spotify:track:"))
             {
-                return Err(Error::Incomplete);
+                return Err(TrackRowError::SkippedTypeConflict);
             }
             Ok(None)
         }
         Some("track") => {
-            if track.get("is_playable").and_then(Value::as_bool) == Some(false)
-                || track
-                    .get("restrictions")
-                    .is_some_and(|value| !value.is_null())
+            if track.get("is_playable").and_then(Value::as_bool) == Some(false) {
+                return Err(TrackRowError::Unavailable);
+            }
+            if track
+                .get("restrictions")
+                .is_some_and(|value| !value.is_null())
             {
-                return Err(Error::Incomplete);
+                return Err(TrackRowError::RestrictionPresent);
             }
             Ok(Some(track))
         }
-        _ => Err(Error::Incomplete),
+        _ => Err(TrackRowError::TypeUnrecognized),
     }
 }
 
-fn api_item(row: &Value) -> Result<Option<Track>, Error> {
+fn api_item(row: &Value) -> Result<Option<Track>, TrackRowError> {
     let Some(track) = api_track_data(row)? else {
         return Ok(None);
     };
     if number(track.get("duration_ms")).is_none() {
-        return Err(Error::Incomplete);
+        return Err(TrackRowError::DurationInvalid);
     }
-    let mut track: Track = serde_json::from_value(track.clone()).map_err(|_| Error::Incomplete)?;
+    let mut track: Track =
+        serde_json::from_value(track.clone()).map_err(|_| TrackRowError::SchemaInvalid)?;
     if track
         .id
         .as_deref()
         .is_none_or(|id| uri_id(&track.uri, "spotify:track:") != Some(id))
-        || track.name.trim().is_empty()
-        || track.artists.is_empty()
+    {
+        return Err(TrackRowError::IdentityInvalid);
+    }
+    if track.name.trim().is_empty() {
+        return Err(TrackRowError::NameInvalid);
+    }
+    if track.artists.is_empty()
         || track
             .artists
             .iter()
             .any(|artist| artist.name.trim().is_empty())
     {
-        return Err(Error::Incomplete);
+        return Err(TrackRowError::ArtistsInvalid);
     }
     if let Some(album) = &mut track.album {
         album.images.retain(|image| spotify_cover(&image.url));

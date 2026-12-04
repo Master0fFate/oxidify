@@ -245,6 +245,9 @@ are signed out, choose **Connect developer app to import** there first. You can 
 your own cover with the pencil on any imported playlist.
 [Using local playlists](docs/_guide/using-oxidify.md#local-playlists).
 
+If a web sign-in import fails, use the [live import diagnostics](debug/)
+to see which check failed without sharing the full app log.
+
 ## Sign in
 
 Choose **Connect Spotify** from the account control in the top bar, then

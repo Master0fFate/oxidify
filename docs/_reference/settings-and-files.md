@@ -147,7 +147,10 @@ oxidify [OPTIONS]
 `oxidify.log` in the state directory is what to attach to a bug report:
 it contains the last run's output, including the additional lines printed by
 `oxidify -v`. If the app crashed, attach `panic.log` from the same directory
-as well.
+as well. For a Spotify web import failure, use the
+[live import reader](https://github.com/Master0fFate/oxidify/tree/main/debug)
+instead. It reads the running app's log and prints only recognized import
+stages and reason codes.
 
 ## Demo mode
 
