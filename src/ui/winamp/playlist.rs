@@ -79,7 +79,8 @@ pub(super) fn show(app: &mut App, view: &mut View, now: Option<&NowPlaying>, foc
     }
 
     let (rows, queue_uris) = rows(app, now);
-    list(app, view, &rows, &queue_uris, height);
+    let queue_revision = app.alternate_queue_revision();
+    list(app, view, &rows, &queue_uris, queue_revision, height);
     scrollbar(app, view, rows.len(), height);
     grip(app, view, height);
     times(app, view, now, &rows, height);
@@ -329,7 +330,14 @@ fn label(number: usize, subtitle: &str, title: &str) -> String {
 }
 
 /// The rows, in the skin's colours and a font the size Winamp's was.
-fn list(app: &mut App, view: &mut View, rows: &[Row], queue_uris: &[String], height: u32) {
+fn list(
+    app: &mut App,
+    view: &mut View,
+    rows: &[Row],
+    queue_uris: &[String],
+    queue_revision: Option<u64>,
+    height: u32,
+) {
     let style = view.skin.playlist.clone();
     let rgb = |color: [u8; 3]| Color32::from_rgb(color[0], color[1], color[2]);
     let area = list_area(height);
@@ -389,7 +397,7 @@ fn list(app: &mut App, view: &mut View, rows: &[Row], queue_uris: &[String], hei
         let rect = view.rect(line);
         let response = view.ui.interact(
             rect,
-            egui::Id::unique(("playlist-row", scroll + offset)),
+            egui::Id::unique(("playlist-row", queue_revision, scroll + offset)),
             Sense::click(),
         );
         if response.clicked() {
@@ -407,8 +415,15 @@ fn list(app: &mut App, view: &mut View, rows: &[Row], queue_uris: &[String], hei
         if response.double_clicked()
             && let Some(index) = row.queued
         {
+            let context = match queue_revision {
+                Some(revision) => RowContext::AlternateQueue {
+                    revision,
+                    current: false,
+                },
+                None => RowContext::Uris(queue_uris.to_vec()),
+            };
             app.actions.push(Action::PlayFromRow {
-                context: RowContext::Uris(queue_uris.to_vec()),
+                context,
                 uri: row.uri.clone(),
                 index: index as u32,
                 resume_ms: None,

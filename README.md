@@ -89,8 +89,9 @@ getting started, everyday use, and how it connects to Spotify.
   first. The destination filter stays open while you type or scroll. Remove
   from the playlist page even while sorted or filtered; positional moves are
   available only in the playlist's original order.
-- **Queue** as a side panel or a page; it names what is playing from, and
-  anything can be added to it from a row menu.
+- **Queue** as a side panel or a page, with covers and centered song titles
+  without artist names. In alternate playback, click an upcoming song to
+  play it here, even without signing in to Spotify. Add songs from a row menu.
 - **Lyrics** beside whatever is playing, timed lines that follow the song,
   from Spotify or [LRCLIB](https://lrclib.net). `F` or `F11` fills the window
   with them, the cover large beside the words, and `Q` adds the queue as a

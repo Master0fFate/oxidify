@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use rand::Rng;
 
+use crate::model::next_view_revision;
 use crate::player::{LocalState, LocalTrack, Playback, RepeatMode};
 
 const PREVIOUS_RESTART_MS: u32 = 3_000;
@@ -24,6 +25,7 @@ pub struct Session {
     tracks: Vec<LocalTrack>,
     order: Vec<usize>,
     index_in_order: usize,
+    queue_revision: u64,
     playback: Playback,
     position_ms: u32,
     position_at: Option<Instant>,
@@ -45,6 +47,7 @@ impl Session {
             tracks: Vec::new(),
             order: Vec::new(),
             index_in_order: 0,
+            queue_revision: next_view_revision(),
             playback: Playback::Stopped,
             position_ms: 0,
             position_at: None,
@@ -80,6 +83,7 @@ impl Session {
         if self.tracks.is_empty() {
             self.order.clear();
             self.index_in_order = 0;
+            self.queue_revision = next_view_revision();
             self.playback = Playback::Stopped;
             self.position_ms = 0;
             self.position_at = None;
@@ -160,6 +164,7 @@ impl Session {
                 })
                 .unwrap_or_else(|| offset.min(context_len - 1))
         });
+        let passed_anchor = anchor_uri.is_some();
         let anchor = if indexed {
             offset.min(context_len - 1)
         } else {
@@ -174,15 +179,14 @@ impl Session {
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
         self.manual = (context_len..self.tracks.len()).collect();
-        if manual_current.is_some() && !self.shuffle {
+        if manual_current.is_some() {
             self.rebuild_order(anchor, &queued);
             self.order.retain(|&index| index != current);
-            self.index_in_order = self
-                .order
-                .iter()
-                .position(|&index| index == anchor)
-                .unwrap()
-                + 1;
+            if passed_anchor {
+                self.index_in_order += 1;
+            } else {
+                self.order[self.index_in_order..=self.index_in_order + queued.len()].rotate_left(1);
+            }
             self.order.insert(self.index_in_order, current);
         } else {
             self.rebuild_order(current, &queued);
@@ -210,7 +214,11 @@ impl Session {
             self.order.push(self.tracks.len());
             self.tracks.push(track);
         }
-        self.tracks.len() - before
+        let added = self.tracks.len() - before;
+        if added != 0 {
+            self.queue_revision = next_view_revision();
+        }
+        added
     }
 
     pub fn add_to_queue(&mut self, track: LocalTrack) {
@@ -245,6 +253,7 @@ impl Session {
         let indices = first..self.tracks.len();
         self.manual.extend(indices.clone());
         self.order.splice(insert_at..insert_at, indices);
+        self.queue_revision = next_view_revision();
     }
 
     pub fn toggle(&mut self) -> Advance {
@@ -436,6 +445,7 @@ impl Session {
         self.tracks.clear();
         self.order.clear();
         self.index_in_order = 0;
+        self.queue_revision = next_view_revision();
         self.clear_source();
         self.error = None;
         self.audio_ready = false;
@@ -475,6 +485,27 @@ impl Session {
     pub fn peek_ahead(&self, steps: usize) -> Option<&LocalTrack> {
         let index = self.index_in_order + steps;
         self.tracks.get(*self.order.get(index)?)
+    }
+
+    pub fn select_queue_row(&mut self, revision: u64, index: Option<u32>, uri: &str) -> bool {
+        if revision != self.queue_revision {
+            return false;
+        }
+        let position = index.map_or(self.index_in_order, |index| {
+            self.index_in_order
+                .saturating_add(1)
+                .saturating_add(index as usize)
+        });
+        if self
+            .order
+            .get(position)
+            .is_none_or(|&track| self.tracks[track].uri != uri)
+        {
+            return false;
+        }
+        self.index_in_order = position;
+        self.begin_current();
+        true
     }
 
     pub fn select_uri(&mut self, uri: &str, forward: bool) -> bool {
@@ -614,6 +645,7 @@ impl Session {
             error: self.error.clone(),
             seek_sequence: self.seek_sequence,
             queue: self.upcoming(),
+            queue_revision: self.queue_revision,
             source_label: self.source_label.clone(),
         }
     }
@@ -630,6 +662,7 @@ impl Session {
     }
 
     fn begin_current(&mut self) {
+        self.queue_revision = next_view_revision();
         self.position_ms = 0;
         self.position_at = None;
         self.playback = Playback::Loading;
@@ -686,6 +719,7 @@ impl Session {
             order.extend(after);
         }
         self.order = order;
+        self.queue_revision = next_view_revision();
     }
 
     #[cfg(test)]

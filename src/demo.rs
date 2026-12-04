@@ -387,10 +387,36 @@ pub(crate) fn play_local(state: &LocalState, spec: LoadSpec) -> Option<LocalStat
     state.resolved_video_id = track.video_id.clone();
     state.track = Some(track);
     state.queue = tracks.filter(|track| track.video_id.is_some()).collect();
+    state.queue_revision = crate::model::next_view_revision();
     state.shuffle = spec.shuffle.unwrap_or(false);
     state.repeat = spec.repeat;
     state.source_label = Some(LOCAL_SOURCE.into());
     Some(state)
+}
+
+pub(crate) fn play_local_queue_row(
+    state: &LocalState,
+    index: Option<u32>,
+    uri: &str,
+) -> Option<LocalState> {
+    let (track, remaining) = match index {
+        None => (state.track.as_ref()?, state.queue.as_slice()),
+        Some(index) => state.queue.get(index as usize..)?.split_first()?,
+    };
+    if track.uri != uri {
+        return None;
+    }
+    play_local(
+        state,
+        LoadSpec {
+            offset_index: Some(0),
+            known_tracks: std::iter::once(track).chain(remaining).cloned().collect(),
+            play: true,
+            shuffle: Some(state.shuffle),
+            repeat: state.repeat,
+            ..LoadSpec::default()
+        },
+    )
 }
 
 pub(crate) fn toggle_local(state: &LocalState) -> Option<LocalState> {

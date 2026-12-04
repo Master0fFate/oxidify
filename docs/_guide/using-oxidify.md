@@ -316,9 +316,11 @@ Network stalls and transient HTTP errors retry and resume. A terminal
 transport or decode failure stops the track instead of skipping.
 
 The queue lives behind the list icon, as a side panel or a full page. It
-names the album or playlist the current song came from. Add anything to it
-from a row's context menu. Right-click Home and Search cards for the same
-actions as elsewhere.
+names the album or playlist the current song came from. Song titles are
+centered alongside the covers, without artist names. With alternate local
+audio, clicking a song under **Next up** jumps to that spot in the queue
+without signing in to Spotify. Add songs from a row's context menu.
+Right-click Home and Search cards for the same actions as elsewhere.
 
 ### Receivers on the local network
 

@@ -182,6 +182,7 @@ pub struct LocalState {
     pub seek_sequence: u64,
     /// Upcoming tracks after the current one. Empty for Spotify Connect.
     pub queue: Vec<LocalTrack>,
+    pub queue_revision: u64,
     /// Attribution for the current audio, when it is not Spotify.
     pub source_label: Option<String>,
 }
@@ -242,6 +243,11 @@ pub enum PlayerCommand {
     Stop,
     AddToQueue(LocalTrack),
     AddManyToQueue(Vec<LocalTrack>),
+    PlayQueueRow {
+        revision: u64,
+        index: Option<u32>,
+        uri: String,
+    },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -465,6 +471,7 @@ impl Engine {
             PlayerCommand::AddToQueue(_) | PlayerCommand::AddManyToQueue(_) => {
                 // Queue adds for Spotify Connect go through the Web API.
             }
+            PlayerCommand::PlayQueueRow { .. } => {}
             PlayerCommand::Load(spec) => {
                 let playing_track = spec
                     .offset_uri

@@ -279,6 +279,7 @@ pub struct App {
     devices_fetched_at: Option<Instant>,
     pub selected_device: Option<String>,
     pub queue: Loadable<Queue>,
+    queue_revision: u64,
     queue_fetched_at: Option<Instant>,
 
     pub library: Library,
@@ -590,6 +591,7 @@ impl App {
             devices_fetched_at: None,
             selected_device: None,
             queue: Loadable::NotLoaded,
+            queue_revision: 0,
             queue_fetched_at: None,
             library: Library::default(),
             home: HomeData::default(),
@@ -949,6 +951,10 @@ impl App {
             )
     }
 
+    pub fn alternate_queue_revision(&self) -> Option<u64> {
+        self.alternate_local().then_some(self.queue_revision)
+    }
+
     fn allows_spotify_player_api(&self) -> bool {
         self.is_connected() && self.is_confirmed_premium() && !self.alternate_local()
     }
@@ -1030,6 +1036,9 @@ impl App {
     }
 
     pub fn row_is_played_copy(&self, context: &RowContext, index: usize, uri: &str) -> bool {
+        if matches!(context, RowContext::AlternateQueue { current: false, .. }) {
+            return false;
+        }
         let Some(played) = self.played_row.as_ref().filter(|played| played.uri == uri) else {
             return true;
         };
@@ -1050,7 +1059,7 @@ impl App {
                         .get(played.index as usize)
                         .is_some_and(|held| held == uri)
             }
-            RowContext::Uris(_) => false,
+            RowContext::Uris(_) | RowContext::AlternateQueue { .. } => false,
         };
         !applies || played.index as usize == index
     }
@@ -1867,6 +1876,7 @@ impl App {
         self.saved_pending.clear();
         self.saved_previous.clear();
         self.queue = Loadable::NotLoaded;
+        self.queue_revision = 0;
         self.queue_fetched_at = None;
         self.remote_poll_pending = false;
         self.devices_loading = false;
@@ -1968,6 +1978,7 @@ impl App {
         let rebuild_alternate_queue =
             matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
                 && (!matches!(self.queue, Loadable::Loaded(_))
+                    || self.queue_revision != state.queue_revision
                     || track_changed
                     || state.queue != self.local.queue
                     || state.source_label != self.local.source_label);
@@ -1984,7 +1995,7 @@ impl App {
         self.sync_keep_awake();
         if matches!(self.local_playback, LocalPlayback::AlternateReady { .. }) {
             if rebuild_alternate_queue {
-                self.queue = Loadable::Loaded(queue_from_local(&self.local, &self.track_cache));
+                self.set_local_queue();
             }
             self.queue_fetched_at = Some(Instant::now());
         }
@@ -4290,9 +4301,14 @@ impl App {
         self.backend.api(ApiRequest::Devices);
     }
 
+    fn set_local_queue(&mut self) {
+        self.queue = Loadable::Loaded(queue_from_local(&self.local, &self.track_cache));
+        self.queue_revision = self.local.queue_revision;
+    }
+
     fn refresh_queue(&mut self, force: bool) {
         if self.alternate_local() {
-            self.queue = Loadable::Loaded(queue_from_local(&self.local, &self.track_cache));
+            self.set_local_queue();
             self.queue_fetched_at = Some(Instant::now());
             return;
         }
@@ -4654,11 +4670,15 @@ impl App {
                     && !self.is_confirmed_premium()
                 {
                     self.apply_free_alternate_mode();
-                    self.queue = Loadable::Loaded(queue_from_local(&self.local, &self.track_cache));
+                    self.set_local_queue();
                     self.queue_fetched_at = Some(Instant::now());
                     return;
                 }
+                if self.alternate_local() {
+                    return;
+                }
                 self.queue = Loadable::from_result(result);
+                self.queue_revision = 0;
                 if let Some(queue) = self.queue.get() {
                     let uris: Vec<String> = queue
                         .queue
@@ -6999,13 +7019,44 @@ impl App {
                 index,
                 resume_ms,
             } => {
-                if util::uri_kind(&uri) == Some("episode") && self.episode_is_at_target(&uri) {
+                if !matches!(context, RowContext::AlternateQueue { .. })
+                    && util::uri_kind(&uri) == Some("episode")
+                    && self.episode_is_at_target(&uri)
+                {
                     if !self.believed_playing() {
                         self.toggle_play();
                     }
                     return;
                 }
                 let (mut request, view_context, played) = match context {
+                    RowContext::AlternateQueue { revision, current } => {
+                        if revision != 0
+                            && revision == self.queue_revision
+                            && revision == self.local.queue_revision
+                            && matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
+                        {
+                            self.played_row = None;
+                            self.queued_play = None;
+                            self.intent_track = None;
+                            self.clear_play_pending();
+                            let index = (!current).then_some(index);
+                            #[cfg(any(test, feature = "demo"))]
+                            if crate::demo::local_interaction(self) {
+                                if let Some(state) =
+                                    crate::demo::play_local_queue_row(&self.local, index, &uri)
+                                {
+                                    self.handle_local(state);
+                                }
+                                return;
+                            }
+                            self.backend.player(PlayerCommand::PlayQueueRow {
+                                revision,
+                                index,
+                                uri,
+                            });
+                        }
+                        return;
+                    }
                     RowContext::Context {
                         uri: context_uri, ..
                     } => {
@@ -8555,11 +8606,15 @@ fn playable_from_local(
     track: &LocalTrack,
     cache: &HashMap<String, Track>,
 ) -> crate::api::models::PlayableItem {
-    if let Some(cached) = util::uri_id(&track.uri).and_then(|id| cache.get(id)) {
+    let spotify_id = track.uri.strip_prefix("spotify:track:");
+    if let Some(cached) = spotify_id
+        .and_then(|id| cache.get(id))
+        .filter(|cached| cached.uri == track.uri)
+    {
         return crate::api::models::PlayableItem::Track(cached.clone());
     }
     crate::api::models::PlayableItem::Track(Track {
-        id: util::uri_id(&track.uri).map(str::to_string),
+        id: spotify_id.map(str::to_string),
         name: track.title.clone(),
         uri: track.uri.clone(),
         duration_ms: track.duration_ms,

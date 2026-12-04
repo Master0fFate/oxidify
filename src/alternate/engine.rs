@@ -578,6 +578,20 @@ impl Engine {
                 self.emit();
                 self.sync_prefetch();
             }
+            PlayerCommand::PlayQueueRow {
+                revision,
+                index,
+                uri,
+            } => {
+                if self.session.select_queue_row(revision, index, &uri) {
+                    self.seeded_play |= self.hydrating;
+                    self.bump();
+                    self.output.stop();
+                    self.miss_skips = 0;
+                    self.unplayable.remove(&uri);
+                    self.start_resolve();
+                }
+            }
             PlayerCommand::Load(spec) => self.start_hydrate(spec),
         }
     }

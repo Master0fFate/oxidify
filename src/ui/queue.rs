@@ -150,6 +150,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         }
     };
     let now = app.now_playing();
+    let queue_revision = app.alternate_queue_revision();
     if let Some((name, page)) = app.playing_context_heading() {
         ui.horizontal(|ui| {
             theme::text(ui, "Playing from", theme::regular(13.0), palette.secondary);
@@ -170,9 +171,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     if let Some(current) = &current {
         theme::text(ui, "Now playing", theme::semibold(14.0), palette.text);
         ui.add_space(4.0);
-        let context = RowContext::Uris(vec![current.uri().to_string()]);
-        ui.push_id("now-playing", |ui| {
-            widgets::track_row_with_cover(
+        let context = match queue_revision {
+            Some(revision) => RowContext::AlternateQueue {
+                revision,
+                current: true,
+            },
+            None => RowContext::Uris(vec![current.uri().to_string()]),
+        };
+        ui.push_id(("now-playing", queue_revision), |ui| {
+            widgets::queue_track_row(
                 ui,
                 app,
                 TrackRow {
@@ -208,12 +215,19 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     }
     theme::text(ui, "Next up", theme::semibold(14.0), palette.text);
     ui.add_space(4.0);
-    let uris: Vec<String> = queue
-        .queue
-        .iter()
-        .map(|item| item.uri().to_string())
-        .collect();
-    let context = RowContext::Uris(uris);
+    let context = match queue_revision {
+        Some(revision) => RowContext::AlternateQueue {
+            revision,
+            current: false,
+        },
+        None => RowContext::Uris(
+            queue
+                .queue
+                .iter()
+                .map(|item| item.uri().to_string())
+                .collect(),
+        ),
+    };
     let row_height = if compact {
         theme::COMPACT_ROW_HEIGHT
     } else {
@@ -222,7 +236,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     let items = queue.queue;
     widgets::virtual_rows(ui, items.len(), row_height, |ui, index| {
         let item = &items[index];
-        let cover = if item.image(64).is_none_or(str::is_empty) && app.alternate_local() {
+        let cover = if queue_revision.is_some() && item.image(64).is_none_or(str::is_empty) {
             app.local
                 .queue
                 .get(index)
@@ -232,24 +246,31 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         } else {
             None
         };
-        widgets::track_row_with_cover(
-            ui,
-            app,
-            TrackRow {
-                index,
-                number: Some(index + 1),
-                item,
-                context: &context,
-                show_cover: true,
-                show_album: !compact,
-                added_at: None,
-                added_by: None,
-                show_added_by: false,
-                compact,
-                shift: 0.0,
-                moves: None,
-            },
-            cover.as_deref(),
-        );
+        let mut draw = |ui: &mut egui::Ui| {
+            widgets::queue_track_row(
+                ui,
+                app,
+                TrackRow {
+                    index,
+                    number: Some(index + 1),
+                    item,
+                    context: &context,
+                    show_cover: true,
+                    show_album: !compact,
+                    added_at: None,
+                    added_by: None,
+                    show_added_by: false,
+                    compact,
+                    shift: 0.0,
+                    moves: None,
+                },
+                cover.as_deref(),
+            );
+        };
+        if let Some(revision) = queue_revision {
+            ui.push_id((revision, index), draw);
+        } else {
+            draw(ui);
+        }
     });
 }

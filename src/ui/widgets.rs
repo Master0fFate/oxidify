@@ -1047,14 +1047,24 @@ fn artist_links(
 
 /// Draws a track row; pushes actions for what the user did.
 pub fn track_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>) {
-    track_row_with_cover(ui, app, row, None);
+    draw_track_row(ui, app, row, None, true);
 }
 
-pub(super) fn track_row_with_cover(
+pub(super) fn queue_track_row(
     ui: &mut Ui,
     app: &mut App,
     row: TrackRow<'_>,
     alternate_cover: Option<&str>,
+) {
+    draw_track_row(ui, app, row, alternate_cover, false);
+}
+
+fn draw_track_row(
+    ui: &mut Ui,
+    app: &mut App,
+    row: TrackRow<'_>,
+    alternate_cover: Option<&str>,
+    show_subtitle: bool,
 ) {
     let palette = app.palette;
     let row_height = if row.compact {
@@ -1100,10 +1110,12 @@ pub(super) fn track_row_with_cover(
     let pending = played_copy && app.play_pending(row.item.uri());
     let playing = is_current && app.believed_playing();
     let hovered = ui.rect_contains_pointer(rect);
-    let unavailable = match row.item {
-        PlayableItem::Track(track) => track.is_playable == Some(false) || track.is_local,
-        PlayableItem::Episode(_) => false,
-    };
+    let alternate_queue = matches!(row.context, RowContext::AlternateQueue { .. });
+    let unavailable = !alternate_queue
+        && matches!(row.item, PlayableItem::Track(track) if track.is_playable == Some(false) || track.is_local);
+    if alternate_queue && hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
     if hovered {
         ui.painter().rect_filled(
@@ -1198,60 +1210,70 @@ pub(super) fn track_row_with_cover(
     } else {
         palette.secondary
     };
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(title_rect)
-            .layout(Layout::top_down(Align::LEFT)),
-    );
+    let title_layout = if show_subtitle {
+        Layout::top_down(Align::LEFT)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    let mut child = ui.new_child(UiBuilder::new().max_rect(title_rect).layout(title_layout));
     // Loose vertically: the clip is there to stop a long title running into
     // the next column, not to cut a row that rounds up a pixel.
     child.set_clip_rect(title_rect.expand2(vec2(0.0, 4.0)).intersect(ui.clip_rect()));
-    child.spacing_mut().item_spacing = vec2(6.0, 1.0);
-    let (title_height, names_height) = ui.ctx().fonts_mut(|fonts| {
-        (
-            fonts.row_height(&theme::medium(14.5)),
-            fonts.row_height(&theme::regular(12.5)),
-        )
-    });
-    child.spacing_mut().interact_size.y = names_height;
-    let block = title_height + 1.0 + names_height;
-    let vertical_pad = ((row_height - block) / 2.0).max(4.0);
-    child.add_space(vertical_pad);
-    child.horizontal_top(|ui| {
-        ui.set_max_width(title_rect.width());
-        theme::text(ui, row.item.name(), theme::medium(14.5), title_color);
-    });
-    child.horizontal_top(|ui| {
-        ui.set_max_width(title_rect.width());
-        match row.item {
-            PlayableItem::Track(track) => {
-                if track.explicit {
-                    explicit_badge(ui, &palette);
+    if show_subtitle {
+        child.spacing_mut().item_spacing = vec2(6.0, 1.0);
+        let (title_height, names_height) = ui.ctx().fonts_mut(|fonts| {
+            (
+                fonts.row_height(&theme::medium(14.5)),
+                fonts.row_height(&theme::regular(12.5)),
+            )
+        });
+        child.spacing_mut().interact_size.y = names_height;
+        let block = title_height + 1.0 + names_height;
+        let vertical_pad = ((row_height - block) / 2.0).max(4.0);
+        child.add_space(vertical_pad);
+        child.horizontal_top(|ui| {
+            ui.set_max_width(title_rect.width());
+            theme::text(ui, row.item.name(), theme::medium(14.5), title_color);
+        });
+        child.horizontal_top(|ui| {
+            ui.set_max_width(title_rect.width());
+            match row.item {
+                PlayableItem::Track(track) => {
+                    if track.explicit {
+                        explicit_badge(ui, &palette);
+                    }
+                    artist_links(
+                        ui,
+                        app,
+                        &track.artists,
+                        theme::regular(12.5),
+                        subtitle_color,
+                    );
                 }
-                artist_links(
-                    ui,
-                    app,
-                    &track.artists,
-                    theme::regular(12.5),
-                    subtitle_color,
-                );
-            }
-            PlayableItem::Episode(episode) => {
-                let subtitle = episode
-                    .show
-                    .as_ref()
-                    .map(|show| show.name.clone())
-                    .unwrap_or_default();
-                let show_id = episode.show.as_ref().map(|show| show.id.clone());
-                let response = theme::link(ui, subtitle, theme::regular(12.5), subtitle_color);
-                if response.clicked()
-                    && let Some(id) = show_id
-                {
-                    app.actions.push(Action::Open(Page::Show(id)));
+                PlayableItem::Episode(episode) => {
+                    let subtitle = episode
+                        .show
+                        .as_ref()
+                        .map(|show| show.name.clone())
+                        .unwrap_or_default();
+                    let show_id = episode.show.as_ref().map(|show| show.id.clone());
+                    let response = theme::link(ui, subtitle, theme::regular(12.5), subtitle_color);
+                    if response.clicked()
+                        && let Some(id) = show_id
+                    {
+                        app.actions.push(Action::Open(Page::Show(id)));
+                    }
                 }
             }
-        }
-    });
+        });
+    } else {
+        theme::text(
+            &mut child,
+            row.item.name(),
+            theme::medium(14.5),
+            title_color,
+        );
+    }
     x = text_right;
 
     // Album.
@@ -1373,7 +1395,15 @@ pub(super) fn track_row_with_cover(
     }
 
     // Row interactions.
-    if response.double_clicked() && !unavailable {
+    if alternate_queue {
+        if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
+            if is_current {
+                app.actions.push(Action::TogglePlay);
+            } else {
+                play_from_row(app, &row);
+            }
+        }
+    } else if response.double_clicked() && !unavailable {
         play_from_row(app, &row);
     } else if response.clicked() && cols.number > 0.0 {
         let number_rect = Rect::from_min_size(
