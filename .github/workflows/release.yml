@@ -71,6 +71,15 @@ jobs:
           sha="$(python packaging/verify_release.py source --tag "$RELEASE_TAG" ${RELEASE_MODE_ARG:+"$RELEASE_MODE_ARG"})"
           if [ -n "$RELEASE_SOURCE_INPUT" ]; then test "$sha" = "$RELEASE_SOURCE_INPUT"; fi
           echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Check the prerelease yt-dlp pin against upstream
+        if: env.RELEASE_MODE == 'prerelease'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          pinned="$(tr -d '\r' < third_party/yt-dlp/manifest | awk -F= '$1 == "tag" { print $2 }')"
+          latest="$(gh api repos/yt-dlp/yt-dlp/releases/latest --jq .tag_name)"
+          test -n "$latest" && test "$pinned" = "$latest"
       - name: Reject moved tags and already published releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
