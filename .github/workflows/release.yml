@@ -429,7 +429,7 @@ jobs:
           body_path: packaging/release-notes/${{ env.RELEASE_TAG }}.md
           draft: true
           prerelease: ${{ env.RELEASE_MODE == 'prerelease' }}
-          make_latest: ${{ env.RELEASE_MODE == 'prerelease' && 'false' || 'true' }}
+          make_latest: 'false'
           fail_on_unmatched_files: true
       - name: Verify uploaded draft assets and checked source
         env:
