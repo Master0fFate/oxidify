@@ -423,9 +423,9 @@ mod windows_profile {
     });
 
     diagnostic_labels!(WriteOp {
-        InitializeProfileDacl => "initialize-profile-dacl",
-        BuildProfileDacl => "build-profile-dacl",
-        SetProfileDacl => "set-profile-dacl",
+        Initialize => "initialize-profile-dacl",
+        Build => "build-profile-dacl",
+        Set => "set-profile-dacl",
     });
 
     diagnostic_labels!(Policy {
@@ -801,11 +801,11 @@ mod windows_profile {
                 let mut storage = vec![0u32; bytes.div_ceil(size_of::<u32>())];
                 let acl = storage.as_mut_ptr().cast::<ACL>();
                 win_bool(unsafe { InitializeAcl(acl, bytes as u32, ACL_REVISION) })
-                    .map_err(write(WriteOp::InitializeProfileDacl))?;
+                    .map_err(write(WriteOp::Initialize))?;
                 win_bool(unsafe {
                     AddAccessAllowedAceEx(acl, ACL_REVISION, INHERITANCE, FILE_ALL_ACCESS, sid)
                 })
-                .map_err(write(WriteOp::BuildProfileDacl))?;
+                .map_err(write(WriteOp::Build))?;
                 win_status(unsafe {
                     SetSecurityInfo(
                         setup.as_raw_handle(),
@@ -817,7 +817,7 @@ mod windows_profile {
                         null(),
                     )
                 })
-                .map_err(write(WriteOp::SetProfileDacl))
+                .map_err(write(WriteOp::Set))
             })?;
             Ok(Self {
                 location: Arc::clone(&profile.location),
