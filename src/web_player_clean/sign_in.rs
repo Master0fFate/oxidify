@@ -13,9 +13,9 @@ use crate::settings::ProxySetting;
 const CLEANUP_ERROR: &str = "Could not remove the temporary Spotify sign-in profile.";
 const PROFILE_ERROR: &str = "Could not secure the temporary Spotify sign-in profile.";
 
-fn profile_failure(_error: io::Error, _fallback: &'static str) -> String {
+fn profile_failure(_error: io::Error, _stage: &'static str, _actor: &'static str) -> String {
     #[cfg(windows)]
-    return windows_profile::failure(_error, _fallback);
+    return windows_profile::failure(_error, _stage, _actor);
     #[cfg(not(windows))]
     PROFILE_ERROR.into()
 }
@@ -303,8 +303,9 @@ mod windows_profile {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-        FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
         FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
@@ -332,27 +333,109 @@ mod windows_profile {
     const ALLOWED_ACE_TYPE: u8 = 0;
     const SID_OFFSET: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
 
-    #[derive(Debug)]
-    struct Stage(&'static str);
+    #[derive(Clone, Copy, Debug)]
+    enum Scope {
+        VolumeRoot,
+        AliasVolumeRoot,
+        Credentials,
+        Ancestor(usize),
+        ParentAlias,
+        AliasAncestor(usize),
+        Profile,
+    }
 
-    impl std::fmt::Display for Stage {
+    impl std::fmt::Display for Scope {
         fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            out.write_str(self.0)
+            match self {
+                Self::VolumeRoot => out.write_str("volume-root"),
+                Self::AliasVolumeRoot => out.write_str("alias-volume-root"),
+                Self::Credentials => out.write_str("credentials-directory"),
+                Self::Ancestor(depth) => write!(out, "ancestor depth={depth}"),
+                Self::ParentAlias => out.write_str("parent-alias"),
+                Self::AliasAncestor(depth) => write!(out, "alias-ancestor depth={depth}"),
+                Self::Profile => out.write_str("profile-directory"),
+            }
         }
     }
 
-    impl std::error::Error for Stage {}
-
-    fn stage(code: &'static str) -> impl FnOnce(io::Error) -> io::Error {
-        move |_| io::Error::other(Stage(code))
+    #[derive(Clone, Copy, Debug)]
+    enum Cause {
+        Read(&'static str, Option<i32>),
+        Write(&'static str, Option<i32>),
+        Policy(&'static str),
     }
 
-    pub(super) fn failure(error: io::Error, fallback: &'static str) -> String {
-        let code = error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<Stage>())
-            .map_or(fallback, |stage| stage.0);
-        message(code)
+    #[derive(Clone, Copy, Debug)]
+    struct Detail {
+        scope: Option<Scope>,
+        cause: Cause,
+    }
+
+    impl Detail {
+        fn from_io(error: &io::Error) -> Self {
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<Self>())
+                .copied()
+                .unwrap_or(Self {
+                    scope: None,
+                    cause: Cause::Read("io", error.raw_os_error()),
+                })
+        }
+    }
+
+    impl std::fmt::Display for Detail {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if let Some(scope) = self.scope {
+                write!(out, "scope={scope} ")?;
+            }
+            let code = match self.cause {
+                Cause::Read(operation, code) => {
+                    write!(out, "read={operation}")?;
+                    code
+                }
+                Cause::Write(operation, code) => {
+                    write!(out, "write={operation}")?;
+                    code
+                }
+                Cause::Policy(reason) => return write!(out, "policy={reason}"),
+            };
+            if let Some(code) = code {
+                write!(out, " win32={code}")?;
+            }
+            Ok(())
+        }
+    }
+
+    impl std::error::Error for Detail {}
+
+    fn detail(cause: Cause) -> io::Error {
+        io::Error::other(Detail { scope: None, cause })
+    }
+
+    fn read(operation: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+        move |error| detail(Cause::Read(operation, error.raw_os_error()))
+    }
+
+    fn write(operation: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+        move |error| detail(Cause::Write(operation, error.raw_os_error()))
+    }
+
+    fn reject(reason: &'static str) -> io::Error {
+        detail(Cause::Policy(reason))
+    }
+
+    fn at(scope: Scope) -> impl FnOnce(io::Error) -> io::Error {
+        move |error| {
+            let mut value = Detail::from_io(&error);
+            value.scope = Some(scope);
+            io::Error::other(value)
+        }
+    }
+
+    pub(super) fn failure(error: io::Error, stage: &'static str, actor: &'static str) -> String {
+        let detail = Detail::from_io(&error);
+        format!("{} [{stage} actor={actor} {detail}]", super::PROFILE_ERROR)
     }
 
     pub(super) fn message(code: &'static str) -> String {
@@ -513,18 +596,22 @@ mod windows_profile {
     }
 
     pub(super) fn locate(path: &Path, credentials: &Path) -> io::Result<ProfilePath> {
-        let parent = path.parent().ok_or_else(denied)?;
-        let name = path.file_name().ok_or_else(denied)?;
-        check_component(name)?;
-        let mut ancestors = pin_ancestors(credentials)?;
-        let credentials_handle = ancestors.last().ok_or_else(denied)?;
-        let id = file_id(credentials_handle)?;
-        let checked_parent = final_path(credentials_handle)?;
-        let disk_parent = final_path_with_flags(credentials_handle, VOLUME_NAME_GUID)?;
+        let parent = path.parent().ok_or_else(|| reject("profile-parent-missing"))?;
+        let name = path.file_name().ok_or_else(|| reject("profile-name-missing"))?;
+        check_component(name).map_err(at(Scope::Profile))?;
+        let mut ancestors = pin_ancestors(credentials, false)?;
+        let credentials_handle = ancestors
+            .last()
+            .ok_or_else(|| reject("credentials-handle-missing"))?;
+        let id = file_id(credentials_handle).map_err(at(Scope::Credentials))?;
+        let checked_parent = final_path(credentials_handle).map_err(at(Scope::Credentials))?;
+        let disk_parent = final_path_with_flags(credentials_handle, VOLUME_NAME_GUID)
+            .map_err(at(Scope::Credentials))?;
         if parent != credentials && parent != checked_parent {
-            let alias = pin_ancestors(parent)?;
-            if file_id(alias.last().ok_or_else(denied)?)? != id {
-                return Err(denied());
+            let alias = pin_ancestors(parent, true)?;
+            let handle = alias.last().ok_or_else(|| reject("alias-handle-missing"))?;
+            if file_id(handle).map_err(at(Scope::ParentAlias))? != id {
+                return Err(reject("parent-alias-mismatch"));
             }
             ancestors.extend(alias);
         }
@@ -532,16 +619,18 @@ mod windows_profile {
             &disk_parent.join(name),
             READ_CONTROL,
             DIRECTORY_SHARE | FILE_SHARE_DELETE,
-        )?;
-        let path = final_path(&probe)?;
-        let disk_path = final_path_with_flags(&probe, VOLUME_NAME_GUID)?;
-        profile_name(&path)?;
+        )
+        .map_err(at(Scope::Profile))?;
+        let path = final_path(&probe).map_err(at(Scope::Profile))?;
+        let disk_path =
+            final_path_with_flags(&probe, VOLUME_NAME_GUID).map_err(at(Scope::Profile))?;
+        profile_name(&path).map_err(|_| reject("invalid-profile-name"))?;
         if path.parent() != Some(checked_parent.as_path())
             || disk_path.parent() != Some(disk_parent.as_path())
         {
-            return Err(denied());
+            return Err(reject("resolved-parent-mismatch"));
         }
-        let id = file_id(&probe)?;
+        let id = file_id(&probe).map_err(at(Scope::Profile))?;
         Ok(ProfilePath {
             path,
             location: Arc::new(Location {
@@ -560,21 +649,23 @@ mod windows_profile {
 
     impl Directory {
         pub(super) fn secure(profile: &ProfilePath) -> io::Result<Self> {
-            require_unelevated().map_err(stage("WSP-elevation"))?;
+            require_unelevated()?;
             let path = &profile.location.disk_path;
-            let setup = open_delete(profile, WRITE_DAC).map_err(stage("WSP-profile-pin"))?;
-            require_empty(path).map_err(stage("WSP-profile-not-empty"))?;
+            let setup = open_delete(profile, WRITE_DAC).map_err(at(Scope::Profile))?;
+            require_empty(path).map_err(at(Scope::Profile))?;
             with_user_sid(|sid| {
                 Descriptor::read(&setup)
                     .and_then(|descriptor| descriptor.require_fresh(sid))
-                    .map_err(stage("WSP-profile-fresh-acl"))?;
+                    .map_err(at(Scope::Profile))?;
                 let bytes = size_of::<ACL>() + SID_OFFSET + unsafe { GetLengthSid(sid) } as usize;
                 let mut storage = vec![0u32; bytes.div_ceil(size_of::<u32>())];
                 let acl = storage.as_mut_ptr().cast::<ACL>();
-                win_bool(unsafe { InitializeAcl(acl, bytes as u32, ACL_REVISION) })?;
+                win_bool(unsafe { InitializeAcl(acl, bytes as u32, ACL_REVISION) })
+                    .map_err(write("initialize-profile-dacl"))?;
                 win_bool(unsafe {
                     AddAccessAllowedAceEx(acl, ACL_REVISION, INHERITANCE, FILE_ALL_ACCESS, sid)
-                })?;
+                })
+                .map_err(write("build-profile-dacl"))?;
                 win_status(unsafe {
                     SetSecurityInfo(
                         setup.as_raw_handle(),
@@ -586,7 +677,7 @@ mod windows_profile {
                         null(),
                     )
                 })
-                .map_err(stage("WSP-profile-set-acl"))
+                .map_err(write("set-profile-dacl"))
             })?;
             Ok(Self {
                 location: Arc::clone(&profile.location),
@@ -595,9 +686,13 @@ mod windows_profile {
         }
 
         pub(super) fn verify_private(&self) -> io::Result<()> {
-            let directory = self.pin.as_ref().ok_or_else(denied)?;
-            with_user_sid(|sid| Descriptor::read(directory)?.require_private(sid))?;
-            require_empty(&self.location.disk_path)
+            let directory = self.pin.as_ref().ok_or_else(|| reject("profile-pin-missing"))?;
+            with_user_sid(|sid| {
+                Descriptor::read(directory)
+                    .and_then(|descriptor| descriptor.require_private(sid))
+                    .map_err(at(Scope::Profile))
+            })?;
+            require_empty(&self.location.disk_path).map_err(at(Scope::Profile))
         }
 
         pub(super) fn remove(&mut self) -> io::Result<()> {
@@ -624,20 +719,23 @@ mod windows_profile {
             DIRECTORY_SHARE,
         )?;
         if file_id(&directory)? != profile.location.id {
-            return Err(denied());
+            return Err(reject("profile-identity-mismatch"));
         }
         Ok(directory)
     }
 
     pub(super) fn verify(profile: &ProfilePath) -> io::Result<()> {
         if std::env::var_os(USER_DATA_FOLDER).as_deref() != Some(profile.path.as_os_str()) {
-            return Err(io::Error::other(Stage("WSP-webview-environment")));
+            return Err(reject("webview-environment-mismatch"));
         }
-        require_unelevated().map_err(stage("WSP-elevation"))?;
-        reject_webview_policies().map_err(stage("WSP-webview-policy"))?;
-        with_user_sid(|sid| Descriptor::read(&profile.location.probe)?.require_private(sid))
-            .map_err(stage("WSP-profile-private-acl"))?;
-        require_empty(&profile.location.disk_path).map_err(stage("WSP-profile-not-empty"))
+        require_unelevated()?;
+        reject_webview_policies()?;
+        with_user_sid(|sid| {
+            Descriptor::read(&profile.location.probe)
+                .and_then(|descriptor| descriptor.require_private(sid))
+                .map_err(at(Scope::Profile))
+        })?;
+        require_empty(&profile.location.disk_path).map_err(at(Scope::Profile))
     }
 
     pub(super) fn remove_empty(profile: &ProfilePath) -> io::Result<()> {
@@ -675,31 +773,41 @@ mod windows_profile {
             .encode_wide()
             .any(|unit| matches!(unit, 0 | 47 | 58 | 92))
         {
-            return Err(denied());
+            return Err(reject("invalid-component"));
         }
         Ok(())
     }
 
-    fn pin_ancestors(path: &Path) -> io::Result<Vec<fs::File>> {
+    fn pin_ancestors(path: &Path, alias: bool) -> io::Result<Vec<fs::File>> {
+        let root_scope = if alias {
+            Scope::AliasVolumeRoot
+        } else {
+            Scope::VolumeRoot
+        };
         let mut components = path.components();
         let Some(Component::Prefix(prefix)) = components.next() else {
-            return Err(denied());
+            return Err(at(root_scope)(reject("non-absolute-directory")));
         };
         if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
             || components.next() != Some(Component::RootDir)
         {
-            return Err(denied());
+            let reason = match prefix.kind() {
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..) => "network-path",
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => "non-absolute-directory",
+                _ => "unsupported-volume-prefix",
+            };
+            return Err(at(root_scope)(reject(reason)));
         }
         let mut absolute = PathBuf::from(prefix.as_os_str());
         absolute.push(r"\");
-        let root = open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE)?;
-        let volume = final_path_with_flags(&root, VOLUME_NAME_GUID)?;
+        let root = open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE).map_err(at(root_scope))?;
+        let volume = final_path_with_flags(&root, VOLUME_NAME_GUID).map_err(at(root_scope))?;
         if !volume
             .as_os_str()
             .to_str()
             .is_some_and(|path| path.starts_with(r"\\?\Volume{") && path.ends_with("}\\"))
         {
-            return Err(denied());
+            return Err(at(root_scope)(reject("unresolved-volume-root")));
         }
         let mut fs_name = [0u16; 16];
         win_bool(unsafe {
@@ -713,36 +821,42 @@ mod windows_profile {
                 fs_name.as_mut_ptr(),
                 fs_name.len() as u32,
             )
-        })?;
+        })
+        .map_err(read("volume-information"))
+        .map_err(at(root_scope))?;
         if fs_name[..5] != [78, 84, 70, 83, 0] {
-            return Err(denied());
+            return Err(at(root_scope)(reject("unsupported-filesystem")));
         }
         with_user_sid(|sid| {
             let trusted = TrustedSids::new(sid)?;
             let mut components = components.peekable();
-            let root_descriptor = Descriptor::read(&root).map_err(stage("WSP-volume-acl"))?;
+            let root_descriptor = Descriptor::read(&root).map_err(at(root_scope))?;
             if !trusted.contains(root_descriptor.owner) {
-                root_descriptor
-                    .require_servicing_owner()
-                    .map_err(stage("WSP-volume-owner"))?;
+                root_descriptor.require_servicing_owner().map_err(at(root_scope))?;
             }
             root_descriptor
                 .require_trusted_dacl(&trusted, components.peek().is_none())
-                .map_err(stage("WSP-volume-acl"))?;
+                .map_err(at(root_scope))?;
             let mut handles = vec![root];
             let mut absolute = volume;
             while let Some(component) = components.next() {
-                let Component::Normal(name) = component else {
-                    return Err(denied());
+                let parent = components.peek().is_none();
+                let scope = match (alias, parent) {
+                    (false, true) => Scope::Credentials,
+                    (false, false) => Scope::Ancestor(handles.len()),
+                    (true, true) => Scope::ParentAlias,
+                    (true, false) => Scope::AliasAncestor(handles.len()),
                 };
-                check_component(name)?;
+                let Component::Normal(name) = component else {
+                    return Err(at(scope)(reject("invalid-component")));
+                };
+                check_component(name).map_err(at(scope))?;
                 absolute.push(name);
-                let handle = open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE)?;
+                let handle =
+                    open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE).map_err(at(scope))?;
                 Descriptor::read(&handle)
-                    .and_then(|descriptor| {
-                        descriptor.require_trusted(&trusted, components.peek().is_none())
-                    })
-                    .map_err(stage("WSP-ancestor-acl"))?;
+                    .and_then(|descriptor| descriptor.require_trusted(&trusted, parent))
+                    .map_err(at(scope))?;
                 handles.push(handle);
             }
             Ok(handles)
@@ -765,7 +879,12 @@ mod windows_profile {
                 )
             } as usize;
             if length == 0 {
-                return Err(io::Error::last_os_error());
+                let operation = if flags == VOLUME_NAME_GUID {
+                    "final-volume-path"
+                } else {
+                    "final-path"
+                };
+                return Err(read(operation)(io::Error::last_os_error()));
             }
             if length < name.len() {
                 return Ok(PathBuf::from(OsString::from_wide(&name[..length])));
@@ -779,16 +898,30 @@ mod windows_profile {
             .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | access)
             .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        if !real_directory(&directory.metadata()?) {
-            return Err(denied());
+            .open(path)
+            .map_err(read("directory-open"))?;
+        let metadata = directory.metadata().map_err(read("directory-metadata"))?;
+        if !real_directory(&metadata) {
+            return Err(reject(
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    "reparse-point"
+                } else {
+                    "not-directory"
+                },
+            ));
         }
         Ok(directory)
     }
 
     fn require_empty(path: &Path) -> io::Result<()> {
-        if fs::read_dir(path)?.next().transpose()?.is_some() {
-            return Err(denied());
+        if fs::read_dir(path)
+            .map_err(read("directory-list"))?
+            .next()
+            .transpose()
+            .map_err(read("directory-entry"))?
+            .is_some()
+        {
+            return Err(reject("profile-not-empty"));
         }
         Ok(())
     }
@@ -802,7 +935,8 @@ mod windows_profile {
                 (&mut info as *mut FILE_ID_INFO).cast(),
                 size_of::<FILE_ID_INFO>() as u32,
             )
-        })?;
+        })
+        .map_err(read("directory-identity"))?;
         Ok((info.VolumeSerialNumber, info.FileId.Identifier))
     }
 
@@ -846,7 +980,8 @@ mod windows_profile {
 
     fn process_token() -> io::Result<OwnedHandle> {
         let mut token: HANDLE = null_mut();
-        win_bool(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
+        win_bool(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })
+            .map_err(read("process-token"))?;
         Ok(unsafe { OwnedHandle::from_raw_handle(token) })
     }
 
@@ -862,9 +997,10 @@ mod windows_profile {
                 size_of::<TOKEN_ELEVATION>() as u32,
                 &mut written,
             )
-        })?;
+        })
+        .map_err(read("token-elevation"))?;
         if elevation.TokenIsElevated != 0 {
-            return Err(denied());
+            return Err(reject("elevated-process"));
         }
         Ok(())
     }
@@ -903,12 +1039,12 @@ mod windows_profile {
                                 )
                             };
                             unsafe { RegCloseKey(key) };
-                            win_status(count)?;
+                            win_status(count).map_err(read("webview-policy-values"))?;
                             if values != 0 {
-                                return Err(denied());
+                                return Err(reject("webview-policy-present"));
                             }
                         }
-                        _ => win_status(status)?,
+                        _ => win_status(status).map_err(read("webview-policy-key"))?,
                     }
                 }
             }
@@ -930,10 +1066,11 @@ mod windows_profile {
                 size_of_val(&storage) as u32,
                 &mut written,
             )
-        })?;
+        })
+        .map_err(read("token-identity"))?;
         let sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return Err(denied());
+            return Err(reject("invalid-token-identity"));
         }
         use_sid(sid)
     }
@@ -958,7 +1095,8 @@ mod windows_profile {
                 let mut bytes = size_of_val(storage) as u32;
                 win_bool(unsafe {
                     CreateWellKnownSid(kind, null_mut(), storage.as_mut_ptr().cast(), &mut bytes)
-                })?;
+                })
+                .map_err(read("trusted-principals"))?;
             }
             Ok(sids)
         }
@@ -1001,16 +1139,17 @@ mod windows_profile {
                     null_mut(),
                     &mut descriptor.buffer,
                 )
-            })?;
+            })
+            .map_err(read("security-descriptor"))?;
             Ok(descriptor)
         }
 
-        fn require_owner(&self, sid: PSID) -> io::Result<()> {
-            if self.owner.is_null()
-                || unsafe { IsValidSid(self.owner) } == 0
-                || unsafe { EqualSid(self.owner, sid) } == 0
-            {
-                return Err(denied());
+        fn require_owner(&self, sid: PSID, mismatch: &'static str) -> io::Result<()> {
+            if self.owner.is_null() || unsafe { IsValidSid(self.owner) } == 0 {
+                return Err(reject("invalid-owner"));
+            }
+            if unsafe { EqualSid(self.owner, sid) } == 0 {
+                return Err(reject(mismatch));
             }
             Ok(())
         }
@@ -1020,7 +1159,8 @@ mod windows_profile {
             let mut revision = 0;
             win_bool(unsafe {
                 GetSecurityDescriptorControl(self.buffer, &mut control, &mut revision)
-            })?;
+            })
+            .map_err(read("descriptor-control"))?;
             let required = SE_DACL_PRESENT | SE_DACL_PROTECTED;
             Ok(control & required == required)
         }
@@ -1045,20 +1185,21 @@ mod windows_profile {
                     &mut domain_len,
                     &mut kind,
                 )
-            })?;
-            self.require_owner(sid.as_mut_ptr().cast())
+            })
+            .map_err(read("servicing-principal"))?;
+            self.require_owner(sid.as_mut_ptr().cast(), "untrusted-root-owner")
         }
 
         fn require_trusted(&self, trusted: &TrustedSids, parent: bool) -> io::Result<()> {
             if !trusted.contains(self.owner) {
-                return Err(denied());
+                return Err(reject("untrusted-directory-owner"));
             }
             self.require_trusted_dacl(trusted, parent)
         }
 
         fn require_trusted_dacl(&self, trusted: &TrustedSids, parent: bool) -> io::Result<()> {
             if self.dacl.is_null() || unsafe { IsValidAcl(self.dacl) } == 0 {
-                return Err(denied());
+                return Err(reject("dacl-missing-or-invalid"));
             }
             let mut mutable = DELETE
                 | WRITE_DAC
@@ -1074,9 +1215,10 @@ mod windows_profile {
             }
             for index in 0..unsafe { (*self.dacl).AceCount } {
                 let mut ace = null_mut();
-                win_bool(unsafe { GetAce(self.dacl, u32::from(index), &mut ace) })?;
+                win_bool(unsafe { GetAce(self.dacl, u32::from(index), &mut ace) })
+                    .map_err(read("acl-entry"))?;
                 if ace.is_null() {
-                    return Err(denied());
+                    return Err(reject("acl-entry-missing"));
                 }
                 let header = unsafe { &*ace.cast::<ACE_HEADER>() };
                 if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 || header.AceType == 1 {
@@ -1084,41 +1226,44 @@ mod windows_profile {
                 }
                 let length = usize::from(header.AceSize);
                 if header.AceType != ALLOWED_ACE_TYPE || length < SID_OFFSET + 8 {
-                    return Err(denied());
+                    return Err(reject("unsupported-acl-entry"));
                 }
                 let mask = unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask };
                 let sid_bytes = unsafe { ace.cast::<u8>().add(SID_OFFSET) };
                 let sid_len = 8 + 4 * usize::from(unsafe { *sid_bytes.add(1) });
-                if length != SID_OFFSET + sid_len
-                    || (mask & mutable != 0 && !trusted.contains(sid_bytes.cast()))
-                {
-                    return Err(denied());
+                if length != SID_OFFSET + sid_len {
+                    return Err(reject("invalid-acl-entry-length"));
+                }
+                if mask & mutable != 0 && !trusted.contains(sid_bytes.cast()) {
+                    return Err(reject("untrusted-directory-write-access"));
                 }
             }
             Ok(())
         }
 
         fn require_fresh(&self, sid: PSID) -> io::Result<()> {
-            self.require_owner(sid)?;
+            self.require_owner(sid, "profile-owner-mismatch")?;
             if self.is_protected()? {
-                return Err(denied());
+                return Err(reject("fresh-dacl-already-protected"));
             }
             self.require_trusted(&TrustedSids::new(sid)?, true)
         }
 
         fn require_private(&self, sid: PSID) -> io::Result<()> {
-            self.require_owner(sid)?;
-            if !self.is_protected()?
-                || self.dacl.is_null()
-                || unsafe { IsValidAcl(self.dacl) } == 0
-                || unsafe { (*self.dacl).AceCount } != 1
-            {
-                return Err(denied());
+            self.require_owner(sid, "profile-owner-mismatch")?;
+            if !self.is_protected()? {
+                return Err(reject("private-dacl-not-protected"));
+            }
+            if self.dacl.is_null() || unsafe { IsValidAcl(self.dacl) } == 0 {
+                return Err(reject("dacl-missing-or-invalid"));
+            }
+            if unsafe { (*self.dacl).AceCount } != 1 {
+                return Err(reject("unexpected-private-acl-entry-count"));
             }
             let mut ace = null_mut();
-            win_bool(unsafe { GetAce(self.dacl, 0, &mut ace) })?;
+            win_bool(unsafe { GetAce(self.dacl, 0, &mut ace) }).map_err(read("acl-entry"))?;
             if ace.is_null() {
-                return Err(denied());
+                return Err(reject("acl-entry-missing"));
             }
             let header = unsafe { &*ace.cast::<ACE_HEADER>() };
             let sid_len = unsafe { GetLengthSid(sid) } as usize;
@@ -1126,15 +1271,17 @@ mod windows_profile {
                 || u32::from(header.AceFlags) != INHERITANCE
                 || usize::from(header.AceSize) != SID_OFFSET + sid_len
             {
-                return Err(denied());
+                return Err(reject("unexpected-private-acl-entry-shape"));
             }
             let ace_sid = unsafe { ace.cast::<u8>().add(SID_OFFSET).cast() };
-            if unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask } != FILE_ALL_ACCESS
-                || unsafe { IsValidSid(ace_sid) } == 0
+            if unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask } != FILE_ALL_ACCESS {
+                return Err(reject("unexpected-private-acl-access"));
+            }
+            if unsafe { IsValidSid(ace_sid) } == 0
                 || unsafe { GetLengthSid(ace_sid) } as usize != sid_len
                 || unsafe { EqualSid(ace_sid, sid) } == 0
             {
-                return Err(denied());
+                return Err(reject("private-acl-principal-mismatch"));
             }
             Ok(())
         }
@@ -1213,7 +1360,8 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
         let path = match profile_path(&profile_dir) {
             Ok(path) => path,
             Err(error) => {
-                let _ = sender.send(Outcome::Failed(profile_failure(error, "WSP-location")));
+                let message = profile_failure(error, "WSP-location", "parent");
+                let _ = sender.send(Outcome::Failed(message));
                 return;
             }
         };
@@ -1236,6 +1384,8 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
         } else {
             start(&mut profile, &path, proxy, &mut sender, &attempt.cancel)
         };
+        #[cfg(windows)]
+        let empty_cleanup = profile.is_none();
         let cleaned = cleanup(&path, &mut profile);
         if profile.is_none() {
             forget_attempt(&key, &attempt);
@@ -1245,10 +1395,13 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
             .as_ref()
             .is_some_and(|profile| profile.browser.retryable());
         drop(profile);
-        let _ = sender.send(if cleaned {
-            result
-        } else {
-            Outcome::Failed(CLEANUP_ERROR.into())
+        let _ = sender.send(match result {
+            result if cleaned => result,
+            #[cfg(windows)]
+            Outcome::Failed(error) if empty_cleanup => {
+                Outcome::Failed(format!("{error} {CLEANUP_ERROR}"))
+            }
+            _ => Outcome::Failed(CLEANUP_ERROR.into()),
         });
         #[cfg(windows)]
         if retry {
@@ -1273,11 +1426,13 @@ fn start(
     };
     let prepared = match Profile::open(path) {
         Ok(prepared) => profile.insert(prepared),
-        Err(error) => return Outcome::Failed(profile_failure(error, "WSP-profile-prepare")),
+        Err(error) => {
+            return Outcome::Failed(profile_failure(error, "WSP-profile-prepare", "parent"));
+        }
     };
     #[cfg(windows)]
     if let Err(error) = prepared.directory.verify_private() {
-        return Outcome::Failed(profile_failure(error, "WSP-profile-verify"));
+        return Outcome::Failed(profile_failure(error, "WSP-profile-verify", "parent"));
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1610,11 +1765,11 @@ fn run_child(profile_dir: PathBuf) -> Result<Reply, String> {
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     const SPOTIFY_WEB: &str = "https://open.spotify.com/";
-    let profile =
-        profile_path(&profile_dir).map_err(|error| profile_failure(error, "WSP-location"))?;
+    let profile = profile_path(&profile_dir)
+        .map_err(|error| profile_failure(error, "WSP-location", "helper"))?;
     #[cfg(windows)]
     windows_profile::verify(&profile)
-        .map_err(|error| profile_failure(error, "WSP-child-verify"))?;
+        .map_err(|error| profile_failure(error, "WSP-child-verify", "helper"))?;
     let profile_dir = profile.path.clone();
     #[cfg(unix)]
     {
