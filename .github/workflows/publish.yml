@@ -4,8 +4,8 @@ name: Publish release
 # step that makes one public: dispatched by hand with the tag and the
 # checked commit, it confirms the tag still points there, that the draft
 # holds the complete asset set, and only then takes the release out of
-# draft. A publish made with the workflow token does not fire the Docs
-# workflow's release trigger, so deploy the site afterwards by running
+# draft. A stable publish made with the workflow token does not fire the
+# Docs workflow's release trigger, so deploy the site afterwards by running
 # docs.yml on main.
 on:
   workflow_dispatch:
@@ -22,6 +22,12 @@ on:
         description: Successful Release workflow run ID
         required: true
         type: string
+      mode:
+        description: Select the same mode as the Release run (prerelease only for v1.1.0)
+        required: true
+        type: choice
+        default: stable
+        options: [stable, prerelease]
 
 permissions:
   contents: write
@@ -35,6 +41,7 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+  RELEASE_MODE: ${{ inputs.mode || 'stable' }}
 
 jobs:
   publish:
@@ -42,13 +49,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Validate requested tag and SHA
+      - name: Validate requested mode, tag, and SHA
         shell: python
         run: |
           import os
           import re
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", os.environ["RELEASE_TAG"]):
-              raise SystemExit("Expected a stable vX.Y.Z tag")
+          tag = os.environ["RELEASE_TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("Expected a vX.Y.Z tag")
+          if os.environ["RELEASE_MODE"] != ("prerelease" if tag == "v1.1.0" else "stable"):
+              raise SystemExit("Release mode does not match the tag")
           if not re.fullmatch(r"[0-9a-f]{40}", os.environ["SOURCE_SHA"]):
               raise SystemExit("source_sha must be a full lowercase 40-character commit SHA")
           if not re.fullmatch(r"[1-9][0-9]*", os.environ["RELEASE_RUN_ID"]):
@@ -66,9 +76,9 @@ jobs:
           python-version: '3.15'
       - name: Verify checked release source
         shell: bash
-        run: python packaging/verify_release.py source --root source --tag "$RELEASE_TAG" --sha "$SOURCE_SHA"
+        run: python packaging/verify_release.py source --root source --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --mode "$RELEASE_MODE"
       - name: Publish the complete draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: python packaging/prepare_release.py publish --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --run-id "$RELEASE_RUN_ID"
+        run: python packaging/prepare_release.py publish --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --run-id "$RELEASE_RUN_ID" --mode "$RELEASE_MODE"

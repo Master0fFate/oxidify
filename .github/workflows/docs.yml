@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   published:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && github.event.release.prerelease == false
     runs-on: ubuntu-latest
     permissions:
       actions: write

@@ -45,12 +45,27 @@ def validate_inputs(repository, tag, sha):
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "Expected a full lowercase 40-character commit SHA")
 
 
-def assert_draft_only(repository, tag):
+def validate_mode(tag, mode):
+    require(mode == ("prerelease" if tag == "v1.1.0" else "stable"), "Release mode does not match the tag")
+
+
+def assert_draft_only(repository, tag, *, mode="stable"):
     pages = api(f"repos/{repository}/releases?per_page=100", paginate=True)
-    matches = [item for page in pages for item in page if item.get("tag_name") == tag]
+    releases = [item for page in pages for item in page]
+    matches = [item for item in releases if item.get("tag_name") == tag]
     require(len(matches) <= 1, "Multiple releases already use this tag")
     require(all(item.get("draft") is True for item in matches),
             "Refusing to modify an already published release; use a new version")
+    prerelease = mode == "prerelease"
+    require(all(item.get("prerelease") is prerelease for item in matches), "Existing draft release mode differs")
+    if prerelease:
+        requested = tuple(map(int, tag[1:].split(".")))
+        for item in releases:
+            if item.get("draft") is False:
+                version = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                                       item["tag_name"])
+                require(version is None or tuple(map(int, version.groups())) <= requested,
+                        "Refusing a prerelease after a higher public version")
     return matches[0] if matches else None
 
 
@@ -70,9 +85,10 @@ def remote_tag_sha(repository, tag):
     raise ValueError("Release tag nesting exceeds ten annotated tags")
 
 
-def guard(repository, tag, sha, allow_missing=False, create=False):
+def guard(repository, tag, sha, allow_missing=False, create=False, *, mode="stable"):
     validate_inputs(repository, tag, sha)
-    assert_draft_only(repository, tag)
+    validate_mode(tag, mode)
+    assert_draft_only(repository, tag, mode=mode)
     actual = remote_tag_sha(repository, tag)
     require(actual == sha or (actual is None and allow_missing),
             "Release tag is missing or differs from the validated source SHA")
@@ -81,13 +97,14 @@ def guard(repository, tag, sha, allow_missing=False, create=False):
             # A racing create fails rather than overwriting anybody else's tag.
             api(f"repos/{repository}/git/refs", payload={"ref": f"refs/tags/{tag}", "sha": sha})
         require(remote_tag_sha(repository, tag) == sha, "Release tag changed before draft creation")
-        assert_draft_only(repository, tag)
+        assert_draft_only(repository, tag, mode=mode)
 
 
-def verify_uploaded(repository, tag, sha, directory, manifest_path=None):
+def verify_uploaded(repository, tag, sha, directory, manifest_path=None, *, mode="stable"):
     validate_inputs(repository, tag, sha)
+    validate_mode(tag, mode)
     require(remote_tag_sha(repository, tag) == sha, "Uploaded release tag differs from checked source")
-    draft = assert_draft_only(repository, tag)
+    draft = assert_draft_only(repository, tag, mode=mode)
     require(draft is not None, "Expected the uploaded draft release")
     pages = api(f"repos/{repository}/releases/{draft['id']}/assets?per_page=100", paginate=True)
     assets = [asset for page in pages for asset in page]
@@ -112,8 +129,9 @@ def verify_uploaded(repository, tag, sha, directory, manifest_path=None):
                 "Missing workflow run identity")
         require(event in ("push", "workflow_dispatch") and re.fullmatch(r"[0-9a-f]{40}", head_sha),
                 "Missing workflow event or head SHA")
+        require(mode == "stable" or event == "workflow_dispatch", "A prerelease requires explicit dispatch")
         manifest = {
-            "schema_version": 1, "repository": repository, "tag": tag, "source_sha": sha,
+            "schema_version": 2, "mode": mode, "repository": repository, "tag": tag, "source_sha": sha,
             "run_id": int(run_id), "run_attempt": int(attempt), "event": event, "head_sha": head_sha,
             "release_id": draft["id"],
             "assets": {asset["name"]: {"size": asset["size"], "digest": asset["digest"]} for asset in assets},
@@ -148,11 +166,12 @@ def release_run(repository, run_id, workflow_id):
     return run
 
 
-def trusted_manifest(repository, tag, sha, run_id):
+def trusted_manifest(repository, tag, sha, run_id, *, mode="stable"):
     workflow = api(f"repos/{repository}/actions/workflows/release.yml")
     require(type(workflow.get("id")) is int and workflow.get("path") == ".github/workflows/release.yml",
             "Release workflow identity differs")
     run = release_run(repository, run_id, workflow["id"])
+    require(mode == "stable" or run["event"] == "workflow_dispatch", "A prerelease requires explicit dispatch")
     if run["event"] == "push":
         require(run.get("head_branch") == tag and run["head_sha"] == sha,
                 "Release push tag or source differs")
@@ -182,8 +201,12 @@ def trusted_manifest(repository, tag, sha, run_id):
         require(len(entries) == 1 and entries[0].filename == "publish-manifest.json"
                 and 0 < entries[0].file_size <= 65536, "Release manifest archive is invalid")
         manifest = json.loads(zipped.read(entries[0]))
-    require(isinstance(manifest, dict) and manifest.get("schema_version") == 1
-            and manifest.get("repository") == repository and manifest.get("tag") == tag
+    require(isinstance(manifest, dict) and type(manifest.get("schema_version")) is int,
+            "Release manifest schema differs")
+    schema = manifest["schema_version"]
+    require((schema == 2 and manifest.get("mode") == mode)
+            or (schema == 1 and mode == "stable" and "mode" not in manifest), "Release manifest mode or schema differs")
+    require(manifest.get("repository") == repository and manifest.get("tag") == tag
             and manifest.get("source_sha") == sha and manifest.get("run_id") == run_id
             and manifest.get("run_attempt") == run["run_attempt"]
             and manifest.get("event") == run["event"] and manifest.get("head_sha") == run["head_sha"]
@@ -199,13 +222,14 @@ def trusted_manifest(repository, tag, sha, run_id):
     return run, manifest
 
 
-def publish(repository, tag, sha, run_id):
+def publish(repository, tag, sha, run_id, *, mode="stable"):
     validate_inputs(repository, tag, sha)
+    validate_mode(tag, mode)
     require(isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id), "Expected a Release run ID")
     run_id = int(run_id)
-    run, manifest = trusted_manifest(repository, tag, sha, run_id)
+    run, manifest = trusted_manifest(repository, tag, sha, run_id, mode=mode)
     require(remote_tag_sha(repository, tag) == sha, "Release tag differs from the checked source SHA")
-    draft = assert_draft_only(repository, tag)
+    draft = assert_draft_only(repository, tag, mode=mode)
     require(draft is not None and draft.get("id") == manifest.get("release_id"),
             "Draft release differs from the validated release")
     require(release_run(repository, run_id, run["workflow_id"]) == run,
@@ -219,12 +243,18 @@ def publish(repository, tag, sha, run_id):
     require(all(asset.get("state") == "uploaded" and asset.get("size") == manifest["assets"][asset["name"]]["size"]
                 and asset.get("digest") == manifest["assets"][asset["name"]]["digest"] for asset in assets),
             "A draft asset differs from the validated upload")
+    prerelease = mode == "prerelease"
+    if prerelease:
+        require(remote_tag_sha(repository, tag) == sha, "Release tag changed before publication")
+        current_draft = assert_draft_only(repository, tag, mode=mode)
+        require(current_draft is not None and current_draft.get("id") == draft["id"],
+                "Draft release changed before publication")
     api(f"repos/{repository}/releases/{draft['id']}",
-        payload={"draft": False, "make_latest": "true", "tag_name": tag, "target_commitish": sha},
-        method="PATCH")
+        payload={"draft": False, "prerelease": prerelease, "make_latest": "false" if prerelease else "true",
+                 "tag_name": tag, "target_commitish": sha}, method="PATCH")
     published = api(f"repos/{repository}/releases/{draft['id']}")
-    require(published.get("draft") is False and published.get("tag_name") == tag,
-            "The release did not leave draft")
+    require(published.get("draft") is False and published.get("tag_name") == tag
+            and published.get("prerelease") is prerelease, "The release did not leave draft in the required mode")
 
 
 def retract(repository, tag, sha):
@@ -247,6 +277,7 @@ def main():
     parser.add_argument("command", choices=("check", "prepare", "uploaded", "publish", "retract"))
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--mode", choices=("stable", "prerelease"), default="stable")
     parser.add_argument("--sha", required=True)
     parser.add_argument("--allow-missing", action="store_true")
     parser.add_argument("--directory", type=Path, default=Path("dist"))
@@ -254,13 +285,13 @@ def main():
     parser.add_argument("--run-id", default="")
     args = parser.parse_args()
     if args.command == "uploaded":
-        verify_uploaded(args.repository, args.tag, args.sha, args.directory, args.manifest)
+        verify_uploaded(args.repository, args.tag, args.sha, args.directory, args.manifest, mode=args.mode)
     elif args.command == "publish":
-        publish(args.repository, args.tag, args.sha, args.run_id)
+        publish(args.repository, args.tag, args.sha, args.run_id, mode=args.mode)
     elif args.command == "retract":
         retract(args.repository, args.tag, args.sha)
     else:
-        guard(args.repository, args.tag, args.sha, args.allow_missing, args.command == "prepare")
+        guard(args.repository, args.tag, args.sha, args.allow_missing, args.command == "prepare", mode=args.mode)
 
 
 if __name__ == "__main__":

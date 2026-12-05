@@ -45,8 +45,9 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).rstrip("\r\n")
 
 
-def source(root, tag, expected_sha=None):
-    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected a stable vX.Y.Z tag")
+def source(root, tag, expected_sha=None, *, mode="stable"):
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected a vX.Y.Z tag")
+    require(mode == ("prerelease" if tag == "v1.1.0" else "stable"), "Release mode does not match the tag")
     version = tag[1:]
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     require(manifest["package"]["version"] == version, "Tag and Cargo.toml disagree")
@@ -55,9 +56,18 @@ def source(root, tag, expected_sha=None):
             "Tag and Cargo.lock disagree")
     notes = root / f"packaging/release-notes/{tag}.md"
     require(notes.is_file() and notes.read_text(encoding="utf-8").strip(), "Release notes are missing")
-    require(f'oxidify_version: "{version}"' in (root / "docs/_config.yml").read_text().splitlines(),
+    config = (root / "docs/_config.yml").read_text(encoding="utf-8").splitlines()
+    versions = (root / "docs/_data/versions.yml").read_text(encoding="utf-8").splitlines()
+    declarations = [line for line in versions if line.startswith("prerelease:")]
+    if mode == "prerelease":
+        require(declarations == [f"prerelease: {tag}"], "Expected the explicit prerelease declaration")
+        docs_tag = "v1.0.9"
+    else:
+        require(not declarations or declarations == ["prerelease: v1.1.0"], "Unexpected prerelease declaration")
+        docs_tag = tag
+    require([line for line in config if line.startswith("oxidify_version:")] == [f'oxidify_version: "{docs_tag[1:]}"'],
             "Download page version differs")
-    require(f"current: {tag}" in (root / "docs/_data/versions.yml").read_text().splitlines(),
+    require([line for line in versions if line.startswith("current:")] == [f"current: {docs_tag}"],
             "Version dropdown differs")
     sha = git(root, "rev-parse", "HEAD")
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "Expected a full source commit SHA")
@@ -208,19 +218,19 @@ def workflow_run():
             "url": f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repository}/actions/runs/{run_id}"}
 
 
-def write_report(root, directory, tag, sha, target):
-    source(root, tag, sha)
+def write_report(root, directory, tag, sha, target, *, mode="stable"):
+    source(root, tag, sha, mode=mode)
     verify_payload(root, directory, tag, target)
     report = {
-        "source_sha": sha, "tag": tag, "target": target, "workflow_run": workflow_run(),
+        "source_sha": sha, "tag": tag, "mode": mode, "target": target, "workflow_run": workflow_run(),
         "rustc": subprocess.check_output(["rustc", "-Vv"], text=True).strip(),
         "artifacts": {name: sha256(directory / name) for name in sorted(artifact_names(tag, target))},
     }
     (directory / f"{target}.build.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def verify_release(root, directory, tag, sha):
-    source(root, tag, sha)
+def verify_release(root, directory, tag, sha, *, mode="stable"):
+    source(root, tag, sha, mode=mode)
     artifacts = set().union(*(artifact_names(tag, target) for target in TARGETS))
     reports = {f"{target}.build.json" for target in TARGETS}
     generated = {"checksums.txt", "provenance.json"}
@@ -233,8 +243,9 @@ def verify_release(root, directory, tag, sha):
     for target in TARGETS:
         verify_payload(root, directory, tag, target)
         report = json.loads((directory / f"{target}.build.json").read_text(encoding="utf-8"))
-        require(report.get("source_sha") == sha and report.get("tag") == tag and report.get("target") == target,
-                f"Build source/tag/target differs: {target}")
+        require(report.get("source_sha") == sha and report.get("tag") == tag
+                and report.get("mode") == mode and report.get("target") == target,
+                f"Build source/tag/mode/target differs: {target}")
         require(isinstance(report.get("rustc"), str) and report["rustc"].startswith("rustc "), f"Missing compiler provenance: {target}")
         recorded_run = report.get("workflow_run", {})
         require(all(recorded_run.get(key) == current_run[key] for key in ("repository", "run_id", "url")),
@@ -270,12 +281,13 @@ def main():
     parser.add_argument("command", choices=("source", "report", "release", "installed", "macos-bundle"))
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--mode", choices=("stable", "prerelease"), default="stable")
     parser.add_argument("--sha")
     parser.add_argument("--directory", type=Path, default=Path("dist"))
     parser.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
     if args.command == "source":
-        print(source(args.root, args.tag, args.sha))
+        print(source(args.root, args.tag, args.sha, mode=args.mode))
     elif args.command == "installed":
         require(args.target is not None and "windows" in args.target, "Installed validation needs a Windows target")
         installed(args.root, args.directory, args.target)
@@ -284,9 +296,9 @@ def main():
     else:
         require(args.sha is not None, "Artifact validation requires the checked source SHA")
         if args.command == "report":
-            write_report(args.root, args.directory, args.tag, args.sha, args.target)
+            write_report(args.root, args.directory, args.tag, args.sha, args.target, mode=args.mode)
         else:
-            verify_release(args.root, args.directory, args.tag, args.sha)
+            verify_release(args.root, args.directory, args.tag, args.sha, mode=args.mode)
 
 
 if __name__ == "__main__":

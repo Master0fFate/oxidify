@@ -68,7 +68,7 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_existing_draft_allowed(self):
-        self.releases = [{"tag_name": TAG, "draft": True}]
+        self.releases = [{"tag_name": TAG, "draft": True, "prerelease": False}]
         prepare.guard(REPO, TAG, SHA, create=True)
         self.assertEqual(self.writes, [])
 
@@ -125,7 +125,7 @@ class PrepareReleaseTests(unittest.TestCase):
                     prepare.verify_uploaded(REPO, TAG, SHA, directory)
 
     def test_publish_takes_only_a_complete_draft_public(self):
-        draft = {"id": 42, "tag_name": TAG, "draft": True}
+        draft = {"id": 42, "tag_name": TAG, "draft": True, "prerelease": False}
         digest = "sha256:" + hashlib.sha256(b"payload").hexdigest()
         assets = [{"name": name, "size": 7, "state": "uploaded", "digest": digest} for name in prepare.expected_asset_names(TAG)]
         run = {"workflow_id": 7}
@@ -145,7 +145,7 @@ class PrepareReleaseTests(unittest.TestCase):
             if endpoint.endswith("/assets?per_page=100"):
                 return [assets]
             if endpoint.endswith("/releases/42"):
-                return {"id": 42, "tag_name": TAG, "draft": state["draft"]}
+                return {**draft, "draft": state["draft"]}
             self.fail(f"Unexpected API call: {endpoint}")
 
         with patch.object(prepare, "api", side_effect=api), patch.object(prepare, "trusted_manifest", return_value=(run, manifest)), patch.object(prepare, "release_run", return_value=run):
@@ -163,7 +163,8 @@ class PrepareReleaseTests(unittest.TestCase):
             self.assertEqual(writes, [], "a failed check must not touch the release")
             prepare.publish(REPO, TAG, SHA, "123")
             self.assertEqual(writes, [("PATCH", f"repos/{REPO}/releases/42",
-                                       {"draft": False, "make_latest": "true", "tag_name": TAG, "target_commitish": SHA})])
+                                       {"draft": False, "prerelease": False, "make_latest": "true",
+                                        "tag_name": TAG, "target_commitish": SHA})])
             # Once public, the same command refuses rather than touching it again.
             draft["draft"] = False
             with self.assertRaisesRegex(ValueError, "already published"):
