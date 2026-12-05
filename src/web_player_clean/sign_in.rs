@@ -12,18 +12,40 @@ use crate::settings::ProxySetting;
 
 const CLEANUP_ERROR: &str = "Could not remove the temporary Spotify sign-in profile.";
 const PROFILE_ERROR: &str = "Could not secure the temporary Spotify sign-in profile.";
-
-fn profile_failure(_error: io::Error, _stage: &'static str, _actor: &'static str) -> String {
-    #[cfg(windows)]
-    return windows_profile::failure(_error, _stage, _actor);
-    #[cfg(not(windows))]
-    PROFILE_ERROR.into()
-}
+const REPLY_GRACE: Duration = Duration::from_secs(2);
 
 pub enum Outcome {
     Cookie(String),
     Cancelled,
     Failed(String),
+}
+
+enum AttemptOutcome {
+    Cookie(String),
+    Cancelled,
+    Failed(String),
+    #[cfg(windows)]
+    ProfileFailed(windows_profile::Failure),
+}
+
+impl AttemptOutcome {
+    fn finish(self, cleaned: bool, empty_cleanup: bool) -> Outcome {
+        match (self, cleaned) {
+            (Self::Cookie(cookie), true) => Outcome::Cookie(cookie),
+            (Self::Cancelled, true) => Outcome::Cancelled,
+            (Self::Failed(error), true) => Outcome::Failed(error),
+            (Self::Failed(error), false) if empty_cleanup => {
+                Outcome::Failed(format!("{error} {CLEANUP_ERROR}"))
+            }
+            #[cfg(windows)]
+            (Self::ProfileFailed(failure), true) => Outcome::Failed(failure.message()),
+            #[cfg(windows)]
+            (Self::ProfileFailed(failure), false) => {
+                Outcome::Failed(format!("{} {CLEANUP_ERROR}", failure.message()))
+            }
+            _ => Outcome::Failed(CLEANUP_ERROR.into()),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,6 +62,8 @@ enum Reply {
     BrowserStarting,
     #[cfg(windows)]
     Browser(usize),
+    #[cfg(windows)]
+    ProfileFailed(windows_profile::HelperFailure),
     Cookie(String),
     Cancelled,
     Failed(String),
@@ -277,6 +301,7 @@ impl Profile {
 #[cfg(windows)]
 mod windows_profile {
     use super::{Arc, Path, PathBuf, ProfilePath, fs, io, profile_name, real_directory};
+    use serde::{Deserialize, Serialize};
     use std::ffi::OsString;
     use std::mem::{offset_of, size_of, size_of_val};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -333,14 +358,14 @@ mod windows_profile {
     const ALLOWED_ACE_TYPE: u8 = 0;
     const SID_OFFSET: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
     enum Scope {
         VolumeRoot,
         AliasVolumeRoot,
         Credentials,
-        Ancestor(usize),
+        Ancestor(u16),
         ParentAlias,
-        AliasAncestor(usize),
+        AliasAncestor(u16),
         Profile,
     }
 
@@ -358,28 +383,114 @@ mod windows_profile {
         }
     }
 
-    #[derive(Clone, Copy, Debug)]
-    enum Cause {
-        Read(&'static str, Option<i32>),
-        Write(&'static str, Option<i32>),
-        Policy(&'static str),
+    macro_rules! diagnostic_labels {
+        ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+            #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+            enum $name {
+                $(#[serde(rename = $label)] $variant),+
+            }
+
+            impl std::fmt::Display for $name {
+                fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    out.write_str(match self {
+                        $(Self::$variant => $label),+
+                    })
+                }
+            }
+        };
     }
 
-    #[derive(Clone, Copy, Debug)]
-    struct Detail {
+    diagnostic_labels!(ReadOp {
+        Io => "io",
+        VolumeInformation => "volume-information",
+        FinalVolumePath => "final-volume-path",
+        FinalPath => "final-path",
+        DirectoryOpen => "directory-open",
+        DirectoryMetadata => "directory-metadata",
+        DirectoryList => "directory-list",
+        DirectoryEntry => "directory-entry",
+        DirectoryIdentity => "directory-identity",
+        ProcessToken => "process-token",
+        TokenElevation => "token-elevation",
+        WebviewPolicyValues => "webview-policy-values",
+        WebviewPolicyKey => "webview-policy-key",
+        TokenIdentity => "token-identity",
+        TrustedPrincipals => "trusted-principals",
+        SecurityDescriptor => "security-descriptor",
+        DescriptorControl => "descriptor-control",
+        ServicingPrincipal => "servicing-principal",
+        AclEntry => "acl-entry",
+    });
+
+    diagnostic_labels!(WriteOp {
+        InitializeProfileDacl => "initialize-profile-dacl",
+        BuildProfileDacl => "build-profile-dacl",
+        SetProfileDacl => "set-profile-dacl",
+    });
+
+    diagnostic_labels!(Policy {
+        ProfileParentMissing => "profile-parent-missing",
+        ProfileNameMissing => "profile-name-missing",
+        CredentialsHandleMissing => "credentials-handle-missing",
+        AliasHandleMissing => "alias-handle-missing",
+        ParentAliasMismatch => "parent-alias-mismatch",
+        InvalidProfileName => "invalid-profile-name",
+        ResolvedParentMismatch => "resolved-parent-mismatch",
+        ProfilePinMissing => "profile-pin-missing",
+        ProfileIdentityMismatch => "profile-identity-mismatch",
+        WebviewEnvironmentMismatch => "webview-environment-mismatch",
+        InvalidComponent => "invalid-component",
+        NonAbsoluteDirectory => "non-absolute-directory",
+        NetworkPath => "network-path",
+        UnsupportedVolumePrefix => "unsupported-volume-prefix",
+        UnresolvedVolumeRoot => "unresolved-volume-root",
+        UnsupportedFilesystem => "unsupported-filesystem",
+        ReparsePoint => "reparse-point",
+        NotDirectory => "not-directory",
+        ProfileNotEmpty => "profile-not-empty",
+        ElevatedProcess => "elevated-process",
+        WebviewPolicyPresent => "webview-policy-present",
+        InvalidTokenIdentity => "invalid-token-identity",
+        InvalidOwner => "invalid-owner",
+        UntrustedRootOwner => "untrusted-root-owner",
+        UntrustedDirectoryOwner => "untrusted-directory-owner",
+        DaclMissingOrInvalid => "dacl-missing-or-invalid",
+        AclEntryMissing => "acl-entry-missing",
+        UnsupportedAclEntry => "unsupported-acl-entry",
+        InvalidAclEntryLength => "invalid-acl-entry-length",
+        UntrustedDirectoryWriteAccess => "untrusted-directory-write-access",
+        ProfileOwnerMismatch => "profile-owner-mismatch",
+        FreshDaclAlreadyProtected => "fresh-dacl-already-protected",
+        PrivateDaclNotProtected => "private-dacl-not-protected",
+        UnexpectedPrivateAclEntryCount => "unexpected-private-acl-entry-count",
+        UnexpectedPrivateAclEntryShape => "unexpected-private-acl-entry-shape",
+        UnexpectedPrivateAclAccess => "unexpected-private-acl-access",
+        PrivateAclPrincipalMismatch => "private-acl-principal-mismatch",
+    });
+
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+    enum Cause {
+        Read(ReadOp, Option<i32>),
+        Write(WriteOp, Option<i32>),
+        Policy(Policy),
+    }
+
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Detail {
         scope: Option<Scope>,
         cause: Cause,
     }
 
     impl Detail {
-        fn from_io(error: &io::Error) -> Self {
+        pub(super) fn from_io(error: &io::Error) -> Self {
             error
                 .get_ref()
                 .and_then(|source| source.downcast_ref::<Self>())
                 .copied()
                 .unwrap_or(Self {
                     scope: None,
-                    cause: Cause::Read("io", error.raw_os_error()),
+                    cause: Cause::Read(ReadOp::Io, error.raw_os_error()),
                 })
         }
     }
@@ -413,15 +524,15 @@ mod windows_profile {
         io::Error::other(Detail { scope: None, cause })
     }
 
-    fn read(operation: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    fn read(operation: ReadOp) -> impl FnOnce(io::Error) -> io::Error {
         move |error| detail(Cause::Read(operation, error.raw_os_error()))
     }
 
-    fn write(operation: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    fn write(operation: WriteOp) -> impl FnOnce(io::Error) -> io::Error {
         move |error| detail(Cause::Write(operation, error.raw_os_error()))
     }
 
-    fn reject(reason: &'static str) -> io::Error {
+    fn reject(reason: Policy) -> io::Error {
         detail(Cause::Policy(reason))
     }
 
@@ -433,9 +544,30 @@ mod windows_profile {
         }
     }
 
-    pub(super) fn failure(error: io::Error, stage: &'static str, actor: &'static str) -> String {
-        let detail = Detail::from_io(&error);
-        format!("{} [{stage} actor={actor} {detail}]", super::PROFILE_ERROR)
+    #[derive(Deserialize, Serialize)]
+    pub(super) enum HelperFailure {
+        Location(Detail),
+        Verify(Detail),
+    }
+
+    pub(super) enum Failure {
+        Location(Detail),
+        Prepare(Detail),
+        Verify(Detail),
+        Helper(HelperFailure),
+    }
+
+    impl Failure {
+        pub(super) fn message(&self) -> String {
+            let (stage, actor, detail) = match self {
+                Self::Location(detail) => ("WSP-location", "parent", detail),
+                Self::Prepare(detail) => ("WSP-profile-prepare", "parent", detail),
+                Self::Verify(detail) => ("WSP-profile-verify", "parent", detail),
+                Self::Helper(HelperFailure::Location(detail)) => ("WSP-location", "helper", detail),
+                Self::Helper(HelperFailure::Verify(detail)) => ("WSP-child-verify", "helper", detail),
+            };
+            format!("{} [{stage} actor={actor} {detail}]", super::PROFILE_ERROR)
+        }
     }
 
     pub(super) fn message(code: &'static str) -> String {
@@ -596,22 +728,22 @@ mod windows_profile {
     }
 
     pub(super) fn locate(path: &Path, credentials: &Path) -> io::Result<ProfilePath> {
-        let parent = path.parent().ok_or_else(|| reject("profile-parent-missing"))?;
-        let name = path.file_name().ok_or_else(|| reject("profile-name-missing"))?;
+        let parent = path.parent().ok_or_else(|| reject(Policy::ProfileParentMissing))?;
+        let name = path.file_name().ok_or_else(|| reject(Policy::ProfileNameMissing))?;
         check_component(name).map_err(at(Scope::Profile))?;
         let mut ancestors = pin_ancestors(credentials, false)?;
         let credentials_handle = ancestors
             .last()
-            .ok_or_else(|| reject("credentials-handle-missing"))?;
+            .ok_or_else(|| reject(Policy::CredentialsHandleMissing))?;
         let id = file_id(credentials_handle).map_err(at(Scope::Credentials))?;
         let checked_parent = final_path(credentials_handle).map_err(at(Scope::Credentials))?;
         let disk_parent = final_path_with_flags(credentials_handle, VOLUME_NAME_GUID)
             .map_err(at(Scope::Credentials))?;
         if parent != credentials && parent != checked_parent {
             let alias = pin_ancestors(parent, true)?;
-            let handle = alias.last().ok_or_else(|| reject("alias-handle-missing"))?;
+            let handle = alias.last().ok_or_else(|| reject(Policy::AliasHandleMissing))?;
             if file_id(handle).map_err(at(Scope::ParentAlias))? != id {
-                return Err(reject("parent-alias-mismatch"));
+                return Err(reject(Policy::ParentAliasMismatch));
             }
             ancestors.extend(alias);
         }
@@ -624,11 +756,11 @@ mod windows_profile {
         let path = final_path(&probe).map_err(at(Scope::Profile))?;
         let disk_path =
             final_path_with_flags(&probe, VOLUME_NAME_GUID).map_err(at(Scope::Profile))?;
-        profile_name(&path).map_err(|_| reject("invalid-profile-name"))?;
+        profile_name(&path).map_err(|_| reject(Policy::InvalidProfileName))?;
         if path.parent() != Some(checked_parent.as_path())
             || disk_path.parent() != Some(disk_parent.as_path())
         {
-            return Err(reject("resolved-parent-mismatch"));
+            return Err(reject(Policy::ResolvedParentMismatch));
         }
         let id = file_id(&probe).map_err(at(Scope::Profile))?;
         Ok(ProfilePath {
@@ -661,11 +793,11 @@ mod windows_profile {
                 let mut storage = vec![0u32; bytes.div_ceil(size_of::<u32>())];
                 let acl = storage.as_mut_ptr().cast::<ACL>();
                 win_bool(unsafe { InitializeAcl(acl, bytes as u32, ACL_REVISION) })
-                    .map_err(write("initialize-profile-dacl"))?;
+                    .map_err(write(WriteOp::InitializeProfileDacl))?;
                 win_bool(unsafe {
                     AddAccessAllowedAceEx(acl, ACL_REVISION, INHERITANCE, FILE_ALL_ACCESS, sid)
                 })
-                .map_err(write("build-profile-dacl"))?;
+                .map_err(write(WriteOp::BuildProfileDacl))?;
                 win_status(unsafe {
                     SetSecurityInfo(
                         setup.as_raw_handle(),
@@ -677,7 +809,7 @@ mod windows_profile {
                         null(),
                     )
                 })
-                .map_err(write("set-profile-dacl"))
+                .map_err(write(WriteOp::SetProfileDacl))
             })?;
             Ok(Self {
                 location: Arc::clone(&profile.location),
@@ -686,7 +818,7 @@ mod windows_profile {
         }
 
         pub(super) fn verify_private(&self) -> io::Result<()> {
-            let directory = self.pin.as_ref().ok_or_else(|| reject("profile-pin-missing"))?;
+            let directory = self.pin.as_ref().ok_or_else(|| reject(Policy::ProfilePinMissing))?;
             with_user_sid(|sid| {
                 Descriptor::read(directory)
                     .and_then(|descriptor| descriptor.require_private(sid))
@@ -719,14 +851,14 @@ mod windows_profile {
             DIRECTORY_SHARE,
         )?;
         if file_id(&directory)? != profile.location.id {
-            return Err(reject("profile-identity-mismatch"));
+            return Err(reject(Policy::ProfileIdentityMismatch));
         }
         Ok(directory)
     }
 
     pub(super) fn verify(profile: &ProfilePath) -> io::Result<()> {
         if std::env::var_os(USER_DATA_FOLDER).as_deref() != Some(profile.path.as_os_str()) {
-            return Err(reject("webview-environment-mismatch"));
+            return Err(reject(Policy::WebviewEnvironmentMismatch));
         }
         require_unelevated()?;
         reject_webview_policies()?;
@@ -773,7 +905,7 @@ mod windows_profile {
             .encode_wide()
             .any(|unit| matches!(unit, 0 | 47 | 58 | 92))
         {
-            return Err(reject("invalid-component"));
+            return Err(reject(Policy::InvalidComponent));
         }
         Ok(())
     }
@@ -786,15 +918,15 @@ mod windows_profile {
         };
         let mut components = path.components();
         let Some(Component::Prefix(prefix)) = components.next() else {
-            return Err(at(root_scope)(reject("non-absolute-directory")));
+            return Err(at(root_scope)(reject(Policy::NonAbsoluteDirectory)));
         };
         if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
             || components.next() != Some(Component::RootDir)
         {
             let reason = match prefix.kind() {
-                Prefix::UNC(..) | Prefix::VerbatimUNC(..) => "network-path",
-                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => "non-absolute-directory",
-                _ => "unsupported-volume-prefix",
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..) => Policy::NetworkPath,
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => Policy::NonAbsoluteDirectory,
+                _ => Policy::UnsupportedVolumePrefix,
             };
             return Err(at(root_scope)(reject(reason)));
         }
@@ -807,7 +939,7 @@ mod windows_profile {
             .to_str()
             .is_some_and(|path| path.starts_with(r"\\?\Volume{") && path.ends_with("}\\"))
         {
-            return Err(at(root_scope)(reject("unresolved-volume-root")));
+            return Err(at(root_scope)(reject(Policy::UnresolvedVolumeRoot)));
         }
         let mut fs_name = [0u16; 16];
         win_bool(unsafe {
@@ -822,10 +954,10 @@ mod windows_profile {
                 fs_name.len() as u32,
             )
         })
-        .map_err(read("volume-information"))
+        .map_err(read(ReadOp::VolumeInformation))
         .map_err(at(root_scope))?;
         if fs_name[..5] != [78, 84, 70, 83, 0] {
-            return Err(at(root_scope)(reject("unsupported-filesystem")));
+            return Err(at(root_scope)(reject(Policy::UnsupportedFilesystem)));
         }
         with_user_sid(|sid| {
             let trusted = TrustedSids::new(sid)?;
@@ -841,14 +973,15 @@ mod windows_profile {
             let mut absolute = volume;
             while let Some(component) = components.next() {
                 let parent = components.peek().is_none();
+                let depth = u16::try_from(handles.len()).unwrap_or(u16::MAX);
                 let scope = match (alias, parent) {
                     (false, true) => Scope::Credentials,
-                    (false, false) => Scope::Ancestor(handles.len()),
+                    (false, false) => Scope::Ancestor(depth),
                     (true, true) => Scope::ParentAlias,
-                    (true, false) => Scope::AliasAncestor(handles.len()),
+                    (true, false) => Scope::AliasAncestor(depth),
                 };
                 let Component::Normal(name) = component else {
-                    return Err(at(scope)(reject("invalid-component")));
+                    return Err(at(scope)(reject(Policy::InvalidComponent)));
                 };
                 check_component(name).map_err(at(scope))?;
                 absolute.push(name);
@@ -880,9 +1013,9 @@ mod windows_profile {
             } as usize;
             if length == 0 {
                 let operation = if flags == VOLUME_NAME_GUID {
-                    "final-volume-path"
+                    ReadOp::FinalVolumePath
                 } else {
-                    "final-path"
+                    ReadOp::FinalPath
                 };
                 return Err(read(operation)(io::Error::last_os_error()));
             }
@@ -899,14 +1032,14 @@ mod windows_profile {
             .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .map_err(read("directory-open"))?;
-        let metadata = directory.metadata().map_err(read("directory-metadata"))?;
+            .map_err(read(ReadOp::DirectoryOpen))?;
+        let metadata = directory.metadata().map_err(read(ReadOp::DirectoryMetadata))?;
         if !real_directory(&metadata) {
             return Err(reject(
                 if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    "reparse-point"
+                    Policy::ReparsePoint
                 } else {
-                    "not-directory"
+                    Policy::NotDirectory
                 },
             ));
         }
@@ -915,13 +1048,13 @@ mod windows_profile {
 
     fn require_empty(path: &Path) -> io::Result<()> {
         if fs::read_dir(path)
-            .map_err(read("directory-list"))?
+            .map_err(read(ReadOp::DirectoryList))?
             .next()
             .transpose()
-            .map_err(read("directory-entry"))?
+            .map_err(read(ReadOp::DirectoryEntry))?
             .is_some()
         {
-            return Err(reject("profile-not-empty"));
+            return Err(reject(Policy::ProfileNotEmpty));
         }
         Ok(())
     }
@@ -936,7 +1069,7 @@ mod windows_profile {
                 size_of::<FILE_ID_INFO>() as u32,
             )
         })
-        .map_err(read("directory-identity"))?;
+        .map_err(read(ReadOp::DirectoryIdentity))?;
         Ok((info.VolumeSerialNumber, info.FileId.Identifier))
     }
 
@@ -981,7 +1114,7 @@ mod windows_profile {
     fn process_token() -> io::Result<OwnedHandle> {
         let mut token: HANDLE = null_mut();
         win_bool(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })
-            .map_err(read("process-token"))?;
+            .map_err(read(ReadOp::ProcessToken))?;
         Ok(unsafe { OwnedHandle::from_raw_handle(token) })
     }
 
@@ -998,9 +1131,9 @@ mod windows_profile {
                 &mut written,
             )
         })
-        .map_err(read("token-elevation"))?;
+        .map_err(read(ReadOp::TokenElevation))?;
         if elevation.TokenIsElevated != 0 {
-            return Err(reject("elevated-process"));
+            return Err(reject(Policy::ElevatedProcess));
         }
         Ok(())
     }
@@ -1039,12 +1172,12 @@ mod windows_profile {
                                 )
                             };
                             unsafe { RegCloseKey(key) };
-                            win_status(count).map_err(read("webview-policy-values"))?;
+                            win_status(count).map_err(read(ReadOp::WebviewPolicyValues))?;
                             if values != 0 {
-                                return Err(reject("webview-policy-present"));
+                                return Err(reject(Policy::WebviewPolicyPresent));
                             }
                         }
-                        _ => win_status(status).map_err(read("webview-policy-key"))?,
+                        _ => win_status(status).map_err(read(ReadOp::WebviewPolicyKey))?,
                     }
                 }
             }
@@ -1067,10 +1200,10 @@ mod windows_profile {
                 &mut written,
             )
         })
-        .map_err(read("token-identity"))?;
+        .map_err(read(ReadOp::TokenIdentity))?;
         let sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return Err(reject("invalid-token-identity"));
+            return Err(reject(Policy::InvalidTokenIdentity));
         }
         use_sid(sid)
     }
@@ -1096,7 +1229,7 @@ mod windows_profile {
                 win_bool(unsafe {
                     CreateWellKnownSid(kind, null_mut(), storage.as_mut_ptr().cast(), &mut bytes)
                 })
-                .map_err(read("trusted-principals"))?;
+                .map_err(read(ReadOp::TrustedPrincipals))?;
             }
             Ok(sids)
         }
@@ -1140,13 +1273,13 @@ mod windows_profile {
                     &mut descriptor.buffer,
                 )
             })
-            .map_err(read("security-descriptor"))?;
+            .map_err(read(ReadOp::SecurityDescriptor))?;
             Ok(descriptor)
         }
 
-        fn require_owner(&self, sid: PSID, mismatch: &'static str) -> io::Result<()> {
+        fn require_owner(&self, sid: PSID, mismatch: Policy) -> io::Result<()> {
             if self.owner.is_null() || unsafe { IsValidSid(self.owner) } == 0 {
-                return Err(reject("invalid-owner"));
+                return Err(reject(Policy::InvalidOwner));
             }
             if unsafe { EqualSid(self.owner, sid) } == 0 {
                 return Err(reject(mismatch));
@@ -1160,7 +1293,7 @@ mod windows_profile {
             win_bool(unsafe {
                 GetSecurityDescriptorControl(self.buffer, &mut control, &mut revision)
             })
-            .map_err(read("descriptor-control"))?;
+            .map_err(read(ReadOp::DescriptorControl))?;
             let required = SE_DACL_PRESENT | SE_DACL_PROTECTED;
             Ok(control & required == required)
         }
@@ -1186,20 +1319,20 @@ mod windows_profile {
                     &mut kind,
                 )
             })
-            .map_err(read("servicing-principal"))?;
-            self.require_owner(sid.as_mut_ptr().cast(), "untrusted-root-owner")
+            .map_err(read(ReadOp::ServicingPrincipal))?;
+            self.require_owner(sid.as_mut_ptr().cast(), Policy::UntrustedRootOwner)
         }
 
         fn require_trusted(&self, trusted: &TrustedSids, parent: bool) -> io::Result<()> {
             if !trusted.contains(self.owner) {
-                return Err(reject("untrusted-directory-owner"));
+                return Err(reject(Policy::UntrustedDirectoryOwner));
             }
             self.require_trusted_dacl(trusted, parent)
         }
 
         fn require_trusted_dacl(&self, trusted: &TrustedSids, parent: bool) -> io::Result<()> {
             if self.dacl.is_null() || unsafe { IsValidAcl(self.dacl) } == 0 {
-                return Err(reject("dacl-missing-or-invalid"));
+                return Err(reject(Policy::DaclMissingOrInvalid));
             }
             let mut mutable = DELETE
                 | WRITE_DAC
@@ -1216,9 +1349,9 @@ mod windows_profile {
             for index in 0..unsafe { (*self.dacl).AceCount } {
                 let mut ace = null_mut();
                 win_bool(unsafe { GetAce(self.dacl, u32::from(index), &mut ace) })
-                    .map_err(read("acl-entry"))?;
+                    .map_err(read(ReadOp::AclEntry))?;
                 if ace.is_null() {
-                    return Err(reject("acl-entry-missing"));
+                    return Err(reject(Policy::AclEntryMissing));
                 }
                 let header = unsafe { &*ace.cast::<ACE_HEADER>() };
                 if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 || header.AceType == 1 {
@@ -1226,44 +1359,44 @@ mod windows_profile {
                 }
                 let length = usize::from(header.AceSize);
                 if header.AceType != ALLOWED_ACE_TYPE || length < SID_OFFSET + 8 {
-                    return Err(reject("unsupported-acl-entry"));
+                    return Err(reject(Policy::UnsupportedAclEntry));
                 }
                 let mask = unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask };
                 let sid_bytes = unsafe { ace.cast::<u8>().add(SID_OFFSET) };
                 let sid_len = 8 + 4 * usize::from(unsafe { *sid_bytes.add(1) });
                 if length != SID_OFFSET + sid_len {
-                    return Err(reject("invalid-acl-entry-length"));
+                    return Err(reject(Policy::InvalidAclEntryLength));
                 }
                 if mask & mutable != 0 && !trusted.contains(sid_bytes.cast()) {
-                    return Err(reject("untrusted-directory-write-access"));
+                    return Err(reject(Policy::UntrustedDirectoryWriteAccess));
                 }
             }
             Ok(())
         }
 
         fn require_fresh(&self, sid: PSID) -> io::Result<()> {
-            self.require_owner(sid, "profile-owner-mismatch")?;
+            self.require_owner(sid, Policy::ProfileOwnerMismatch)?;
             if self.is_protected()? {
-                return Err(reject("fresh-dacl-already-protected"));
+                return Err(reject(Policy::FreshDaclAlreadyProtected));
             }
             self.require_trusted(&TrustedSids::new(sid)?, true)
         }
 
         fn require_private(&self, sid: PSID) -> io::Result<()> {
-            self.require_owner(sid, "profile-owner-mismatch")?;
+            self.require_owner(sid, Policy::ProfileOwnerMismatch)?;
             if !self.is_protected()? {
-                return Err(reject("private-dacl-not-protected"));
+                return Err(reject(Policy::PrivateDaclNotProtected));
             }
             if self.dacl.is_null() || unsafe { IsValidAcl(self.dacl) } == 0 {
-                return Err(reject("dacl-missing-or-invalid"));
+                return Err(reject(Policy::DaclMissingOrInvalid));
             }
             if unsafe { (*self.dacl).AceCount } != 1 {
-                return Err(reject("unexpected-private-acl-entry-count"));
+                return Err(reject(Policy::UnexpectedPrivateAclEntryCount));
             }
             let mut ace = null_mut();
-            win_bool(unsafe { GetAce(self.dacl, 0, &mut ace) }).map_err(read("acl-entry"))?;
+            win_bool(unsafe { GetAce(self.dacl, 0, &mut ace) }).map_err(read(ReadOp::AclEntry))?;
             if ace.is_null() {
-                return Err(reject("acl-entry-missing"));
+                return Err(reject(Policy::AclEntryMissing));
             }
             let header = unsafe { &*ace.cast::<ACE_HEADER>() };
             let sid_len = unsafe { GetLengthSid(sid) } as usize;
@@ -1271,17 +1404,17 @@ mod windows_profile {
                 || u32::from(header.AceFlags) != INHERITANCE
                 || usize::from(header.AceSize) != SID_OFFSET + sid_len
             {
-                return Err(reject("unexpected-private-acl-entry-shape"));
+                return Err(reject(Policy::UnexpectedPrivateAclEntryShape));
             }
             let ace_sid = unsafe { ace.cast::<u8>().add(SID_OFFSET).cast() };
             if unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask } != FILE_ALL_ACCESS {
-                return Err(reject("unexpected-private-acl-access"));
+                return Err(reject(Policy::UnexpectedPrivateAclAccess));
             }
             if unsafe { IsValidSid(ace_sid) } == 0
                 || unsafe { GetLengthSid(ace_sid) } as usize != sid_len
                 || unsafe { EqualSid(ace_sid, sid) } == 0
             {
-                return Err(reject("private-acl-principal-mismatch"));
+                return Err(reject(Policy::PrivateAclPrincipalMismatch));
             }
             Ok(())
         }
@@ -1360,7 +1493,16 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
         let path = match profile_path(&profile_dir) {
             Ok(path) => path,
             Err(error) => {
-                let message = profile_failure(error, "WSP-location", "parent");
+                #[cfg(windows)]
+                let message = windows_profile::Failure::Location(
+                    windows_profile::Detail::from_io(&error),
+                )
+                .message();
+                #[cfg(not(windows))]
+                let message = {
+                    drop(error);
+                    PROFILE_ERROR.into()
+                };
                 let _ = sender.send(Outcome::Failed(message));
                 return;
             }
@@ -1380,12 +1522,11 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let result = if sender.is_closed() {
-            Outcome::Cancelled
+            AttemptOutcome::Cancelled
         } else {
             start(&mut profile, &path, proxy, &mut sender, &attempt.cancel)
         };
-        #[cfg(windows)]
-        let empty_cleanup = profile.is_none();
+        let empty_cleanup = cfg!(windows) && profile.is_none();
         let cleaned = cleanup(&path, &mut profile);
         if profile.is_none() {
             forget_attempt(&key, &attempt);
@@ -1395,14 +1536,7 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
             .as_ref()
             .is_some_and(|profile| profile.browser.retryable());
         drop(profile);
-        let _ = sender.send(match result {
-            result if cleaned => result,
-            #[cfg(windows)]
-            Outcome::Failed(error) if empty_cleanup => {
-                Outcome::Failed(format!("{error} {CLEANUP_ERROR}"))
-            }
-            _ => Outcome::Failed(CLEANUP_ERROR.into()),
-        });
+        let _ = sender.send(result.finish(cleaned, empty_cleanup));
         #[cfg(windows)]
         if retry {
             retry_cleanup(path, attempt);
@@ -1419,27 +1553,34 @@ fn start(
     proxy: ProxySetting,
     sender: &mut oneshot::Sender<Outcome>,
     cancel: &Notify,
-) -> Outcome {
+) -> AttemptOutcome {
     let proxy = match proxy_config(proxy) {
         Ok(proxy) => proxy,
-        Err(error) => return Outcome::Failed(error),
+        Err(error) => return AttemptOutcome::Failed(error),
     };
     let prepared = match Profile::open(path) {
         Ok(prepared) => profile.insert(prepared),
+        #[cfg(windows)]
         Err(error) => {
-            return Outcome::Failed(profile_failure(error, "WSP-profile-prepare", "parent"));
+            return AttemptOutcome::ProfileFailed(windows_profile::Failure::Prepare(
+                windows_profile::Detail::from_io(&error),
+            ));
         }
+        #[cfg(not(windows))]
+        Err(_) => return AttemptOutcome::Failed(PROFILE_ERROR.into()),
     };
     #[cfg(windows)]
     if let Err(error) = prepared.directory.verify_private() {
-        return Outcome::Failed(profile_failure(error, "WSP-profile-verify", "parent"));
+        return AttemptOutcome::ProfileFailed(windows_profile::Failure::Verify(
+            windows_profile::Detail::from_io(&error),
+        ));
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
-        Err(_) => return Outcome::Failed("Could not start the sign-in process.".into()),
+        Err(_) => return AttemptOutcome::Failed("Could not start the sign-in process.".into()),
     };
     let outcome = runtime.block_on(supervise(prepared, proxy, sender, cancel));
     #[cfg(windows)]
@@ -1515,19 +1656,19 @@ async fn supervise(
     proxy: Proxy,
     sender: &mut oneshot::Sender<Outcome>,
     cancel: &Notify,
-) -> Outcome {
+) -> AttemptOutcome {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
     tokio::select! {
         biased;
-        _ = sender.closed() => return Outcome::Cancelled,
-        _ = cancel.notified() => return Outcome::Cancelled,
+        _ = sender.closed() => return AttemptOutcome::Cancelled,
+        _ = cancel.notified() => return AttemptOutcome::Cancelled,
         _ = std::future::ready(()) => {},
     }
-    let stopped = || Outcome::Failed("The sign-in process stopped unexpectedly.".into());
-    let configure = || Outcome::Failed("Could not configure sign-in.".into());
-    let start_error = || Outcome::Failed("Could not start the sign-in process.".into());
+    let stopped = || AttemptOutcome::Failed("The sign-in process stopped unexpectedly.".into());
+    let configure = || AttemptOutcome::Failed("Could not configure sign-in.".into());
+    let start_error = || AttemptOutcome::Failed("Could not start the sign-in process.".into());
     let Ok(mut input) = serde_json::to_vec(&proxy) else {
         return configure();
     };
@@ -1562,19 +1703,26 @@ async fn supervise(
         .raw_handle()
         .is_none_or(|handle| profile.browser.attach(handle).is_err())
     {
-        return Outcome::Failed(windows_profile::message("WSP-job-attach"));
+        return AttemptOutcome::Failed(windows_profile::message("WSP-job-attach"));
     }
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let outcome = tokio::select! {
         biased;
-        _ = sender.closed() => Outcome::Cancelled,
-        _ = cancel.notified() => Outcome::Cancelled,
+        _ = sender.closed() => AttemptOutcome::Cancelled,
+        _ = cancel.notified() => AttemptOutcome::Cancelled,
         result = async {
             let (Some(stdin), Some(mut stdout)) = (&mut stdin, stdout) else {
                 return configure();
             };
-            if stdin.write_all(&input).await.is_err() {
+            if let Err(_error) = stdin.write_all(&input).await {
+                #[cfg(windows)]
+                if closed_pipe(&_error)
+                    && let Ok(Some(PreflightReply::ProfileFailed(failure))) =
+                        tokio::time::timeout(REPLY_GRACE, read_reply(&mut stdout)).await
+                {
+                    return AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure));
+                }
                 return stopped();
             }
             #[cfg(windows)]
@@ -1583,22 +1731,25 @@ async fn supervise(
             }
             let reply = read_reply(&mut stdout);
             tokio::pin!(reply);
-            let grace = Duration::from_secs(2);
             let reply = tokio::select! {
                 status = child.wait() => match status {
-                    Ok(status) if status.success() => tokio::time::timeout(grace, &mut reply).await.ok(),
+                    Ok(status) if status.success() => tokio::time::timeout(REPLY_GRACE, &mut reply).await.ok(),
                     _ => return stopped(),
                 },
-                reply = &mut reply => match tokio::time::timeout(grace, child.wait()).await {
+                reply = &mut reply => match tokio::time::timeout(REPLY_GRACE, child.wait()).await {
                     Ok(Ok(status)) if status.success() => Some(reply),
                     _ => return stopped(),
                 },
             };
             match reply.flatten() {
-                Some(Reply::Cookie(cookie)) if valid_cookie(&cookie) => Outcome::Cookie(cookie),
-                Some(Reply::Cancelled) => Outcome::Cancelled,
-                Some(Reply::Failed(error)) => Outcome::Failed(error),
-                _ => Outcome::Failed("The sign-in process returned an invalid result.".into()),
+                Some(Reply::Cookie(cookie)) if valid_cookie(&cookie) => AttemptOutcome::Cookie(cookie),
+                Some(Reply::Cancelled) => AttemptOutcome::Cancelled,
+                Some(Reply::Failed(error)) => AttemptOutcome::Failed(error),
+                #[cfg(windows)]
+                Some(Reply::ProfileFailed(failure)) => {
+                    AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure))
+                }
+                _ => AttemptOutcome::Failed("The sign-in process returned an invalid result.".into()),
             }
         } => result,
     };
@@ -1635,22 +1786,28 @@ async fn check_browser(
     child: &tokio::process::Child,
     stdin: &mut tokio::process::ChildStdin,
     stdout: &mut tokio::process::ChildStdout,
-) -> Result<(), Outcome> {
+) -> Result<(), AttemptOutcome> {
     use tokio::io::AsyncWriteExt;
 
-    let error = || Outcome::Failed(windows_profile::message("WSP-browser-gate"));
-    let containment = || Outcome::Failed(windows_profile::message("WSP-browser-job"));
+    let error = || AttemptOutcome::Failed(windows_profile::message("WSP-browser-gate"));
+    let containment = || AttemptOutcome::Failed(windows_profile::message("WSP-browser-job"));
     let grace = Duration::from_secs(30);
     match tokio::time::timeout(grace, read_reply(stdout)).await {
         Ok(Some(Reply::BrowserStarting)) => {}
-        Ok(Some(Reply::Failed(error))) => return Err(Outcome::Failed(error)),
+        Ok(Some(Reply::Failed(error))) => return Err(AttemptOutcome::Failed(error)),
+        Ok(Some(Reply::ProfileFailed(failure))) => {
+            return Err(AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure)));
+        }
         _ => return Err(error()),
     }
     browser.starting();
     stdin.write_all(b"S").await.map_err(|_| error())?;
     let process = match tokio::time::timeout(grace, read_reply(stdout)).await {
         Ok(Some(Reply::Browser(process))) => process,
-        Ok(Some(Reply::Failed(error))) => return Err(Outcome::Failed(error)),
+        Ok(Some(Reply::Failed(error))) => return Err(AttemptOutcome::Failed(error)),
+        Ok(Some(Reply::ProfileFailed(failure))) => {
+            return Err(AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure)));
+        }
         _ => return Err(error()),
     };
     browser
@@ -1661,7 +1818,25 @@ async fn check_browser(
     Ok(())
 }
 
-async fn read_reply(stdout: &mut tokio::process::ChildStdout) -> Option<Reply> {
+#[cfg(windows)]
+#[derive(Deserialize)]
+enum PreflightReply {
+    ProfileFailed(windows_profile::HelperFailure),
+}
+
+#[cfg(windows)]
+fn closed_pipe(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED};
+
+    error.kind() == io::ErrorKind::BrokenPipe
+        || error.raw_os_error().is_some_and(|code| {
+            code == ERROR_NO_DATA as i32 || code == ERROR_PIPE_NOT_CONNECTED as i32
+        })
+}
+
+async fn read_reply<T: serde::de::DeserializeOwned>(
+    stdout: &mut tokio::process::ChildStdout,
+) -> Option<T> {
     use tokio::io::AsyncReadExt;
 
     let len = stdout.read_u32().await.ok()? as usize;
@@ -1765,11 +1940,23 @@ fn run_child(profile_dir: PathBuf) -> Result<Reply, String> {
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     const SPOTIFY_WEB: &str = "https://open.spotify.com/";
-    let profile = profile_path(&profile_dir)
-        .map_err(|error| profile_failure(error, "WSP-location", "helper"))?;
+    let profile = match profile_path(&profile_dir) {
+        Ok(profile) => profile,
+        #[cfg(windows)]
+        Err(error) => {
+            return Ok(Reply::ProfileFailed(windows_profile::HelperFailure::Location(
+                windows_profile::Detail::from_io(&error),
+            )));
+        }
+        #[cfg(not(windows))]
+        Err(_) => return Err(PROFILE_ERROR.into()),
+    };
     #[cfg(windows)]
-    windows_profile::verify(&profile)
-        .map_err(|error| profile_failure(error, "WSP-child-verify", "helper"))?;
+    if let Err(error) = windows_profile::verify(&profile) {
+        return Ok(Reply::ProfileFailed(windows_profile::HelperFailure::Verify(
+            windows_profile::Detail::from_io(&error),
+        )));
+    }
     let profile_dir = profile.path.clone();
     #[cfg(unix)]
     {
