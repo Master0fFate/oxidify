@@ -455,6 +455,7 @@ pub struct App {
     free_alternate_applied: bool,
     pub(crate) show_sign_in: bool,
     pub(crate) show_onboarding: bool,
+    initial_web_import: InitialWebImport,
     local_engine_started: bool,
     pending_local_playlist: Option<(u64, Option<usize>, u32)>,
     pub(crate) demo_local_mode: bool,
@@ -470,6 +471,13 @@ pub struct App {
 enum ScrollAxis {
     Horizontal,
     Vertical,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialWebImport {
+    Unavailable,
+    Available,
+    Open,
 }
 
 /// A trackpad gesture that pauses this long has ended; the next movement
@@ -716,6 +724,7 @@ impl App {
             free_alternate_applied: false,
             show_sign_in: false,
             show_onboarding: false,
+            initial_web_import: InitialWebImport::Unavailable,
             local_engine_started: false,
             pending_local_playlist: None,
             demo_local_mode: false,
@@ -813,6 +822,14 @@ impl App {
 
     pub fn local_mode(&self) -> bool {
         self.demo_local_mode || !self.is_connected() || self.user.is_none()
+    }
+
+    pub fn enable_initial_web_import(&mut self) {
+        self.initial_web_import = InitialWebImport::Available;
+    }
+
+    pub(crate) fn initial_web_import_visible(&self) -> bool {
+        self.initial_web_import == InitialWebImport::Open
     }
 
     pub fn sign_in_visible(&self) -> bool {
@@ -1742,6 +1759,7 @@ impl App {
                 self.sign_in_url = None;
                 self.show_sign_in = false;
                 self.show_onboarding = false;
+                self.initial_web_import = InitialWebImport::Unavailable;
                 self.reset_data();
                 self.ensure_loaded(self.page().clone());
                 self.load_playlists();
@@ -2845,6 +2863,7 @@ impl App {
             self.spotify_playlist_import_pending = false;
             self.show_onboarding = false;
             self.show_sign_in = false;
+            self.initial_web_import = InitialWebImport::Unavailable;
             self.local_playlist_error = None;
             self.spotify_web_playlists.clear();
             self.spotify_web_error = None;
@@ -5744,6 +5763,9 @@ impl App {
             self.ensure_loaded(page);
             return;
         }
+        if self.initial_web_import == InitialWebImport::Available {
+            self.initial_web_import = InitialWebImport::Unavailable;
+        }
         self.history.truncate(self.history_index + 1);
         self.history.push(page.clone());
         if self.history.len() > 60 {
@@ -7455,10 +7477,23 @@ impl App {
                 self.history_index = 0;
             }
             Action::OpenSpotifyPlaylistPicker => {
+                self.initial_web_import = InitialWebImport::Unavailable;
                 self.spotify_web_picker = false;
                 self.open_spotify_playlist_picker(ctx);
             }
             Action::OpenSpotifyWebPlaylistPicker => {
+                if self.initial_web_import == InitialWebImport::Available {
+                    self.initial_web_import = if *self.page() == Page::Home
+                        && !self.sign_in_visible()
+                        && self.settings.local_playlists.is_empty()
+                        && matches!(self.auth, AuthStatus::SignedOut | AuthStatus::Starting)
+                        && matches!(self.spotify_web, WebSession::SignedOut)
+                    {
+                        InitialWebImport::Open
+                    } else {
+                        InitialWebImport::Unavailable
+                    };
+                }
                 self.spotify_web_picker = true;
                 self.open_spotify_playlist_picker(ctx);
             }
@@ -7478,16 +7513,26 @@ impl App {
                 self.import_local_playlist(name, text, None, true);
             }
             Action::OpenLocalPlaylist(id) => self.local_playlist_selected = Some(id),
-            Action::ShowSignIn => self.show_sign_in = true,
+            Action::ShowSignIn => {
+                self.initial_web_import = InitialWebImport::Unavailable;
+                self.show_sign_in = true;
+            }
             Action::OpenOnboarding => {
+                self.initial_web_import = InitialWebImport::Unavailable;
                 self.show_onboarding = true;
                 ctx.request_repaint();
             }
             Action::OpenLocalLibrary => {
                 if std::mem::take(&mut self.show_onboarding) {
-                    self.open(Page::Settings);
+                    let page = if self.initial_web_import_visible() {
+                        Page::Home
+                    } else {
+                        Page::Settings
+                    };
+                    self.open(page);
                     ctx.request_repaint();
                 }
+                self.initial_web_import = InitialWebImport::Unavailable;
                 self.show_sign_in = false;
                 self.spotify_playlist_import_pending = false;
             }

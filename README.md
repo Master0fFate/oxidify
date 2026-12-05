@@ -211,10 +211,15 @@ never writes back to them.
 
 ## Use Oxidify with Spotify Free
 
+Oxidify opens to Home without requiring a Spotify connection. In the 1.1.0
+prerelease, if you open Spotify web import from Home on your first launch,
+**Continue without Spotify** takes you straight back to Home without signing
+in or importing anything. You can import later through **Your Library →
+Import playlists** (expand the sidebar if it is collapsed). To reopen the
+setup screen from Settings, choose **About → Back to onboarding**.
+
 You don’t need Spotify Premium or a developer app to import and play local
-playlists in Oxidify. Pick one of these options from the opening screen or
-from **Your Library → Import playlists** (expand the sidebar if it is collapsed). To reopen
-the setup screen, choose **Settings → About → Back to onboarding**:
+playlists in Oxidify:
 
 - **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection. Tracks with valid metadata are imported even when Spotify marks them unplayable; alternate local audio looks for third-party recordings.
 - **Paste track list:** In the Spotify desktop app, select the songs in

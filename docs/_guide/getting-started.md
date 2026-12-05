@@ -53,7 +53,16 @@ playlist. To pick up changes later, open the saved copy and choose
 
 ## Import with Spotify web sign-in
 
-Choose **Sign in to import Spotify playlists** on the opening screen. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. You can also choose **Your Library → Import playlists → Import with Spotify web sign-in** later. This uses Spotify's web-player interfaces, which can change or stop working without notice. It does not connect Spotify playback. Sign out of this import session from the onboarding screen.
+Choose **Import playlists → Import with Spotify web sign-in** from Home or
+Your Library. Choose **Sign in to import Spotify playlists**, sign in in
+the separate Spotify window, then choose a playlist or Liked Songs. On your
+first launch, if you open this setup from Home, the 1.1.0 prerelease offers
+**Continue without Spotify** to return to Home without signing in or
+importing anything.
+
+This uses Spotify's web-player interfaces, which can change or stop working
+without notice. It does not connect Spotify playback. Sign out of this import
+session from **Settings → About → Back to onboarding**.
 
 ## Paste tracks without signing in
 

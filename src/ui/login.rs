@@ -102,12 +102,23 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
         ui.add_space(6.0);
         theme::text(ui, "Oxidify", theme::bold(25.0), theme::BRAND_WORDMARK);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let back_label = if app.show_onboarding {
-                "Back to Settings"
+            let back = if app.initial_web_import_visible() {
+                let working = connecting
+                    || matches!(app.auth, AuthStatus::WaitingForBrowser { .. })
+                    || matches!(
+                        app.spotify_web,
+                        WebSession::WaitingForSignIn | WebSession::Connecting
+                    );
+                ui.add_enabled_ui(!working, |ui| {
+                    secondary_button(ui, "Continue without Spotify")
+                })
+                .inner
+            } else if app.show_onboarding {
+                secondary_button(ui, "Back to Settings")
             } else {
-                "Back to Your Library"
+                secondary_button(ui, "Back to Your Library")
             };
-            if secondary_button(ui, back_label).clicked() {
+            if back.clicked() {
                 app.actions.push(Action::OpenLocalLibrary);
             }
         });

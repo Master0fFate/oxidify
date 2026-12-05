@@ -409,6 +409,7 @@ fn main() -> eframe::Result<()> {
     } else {
         None
     };
+    let fresh_profile = dirs.is_fresh_profile();
     keep_log(&log_file, dirs.log_file());
 
     // A capture run is a throwaway process next to the real one: no tray
@@ -426,6 +427,9 @@ fn main() -> eframe::Result<()> {
     let mut app = app::App::new(&waker, dirs, settings, options);
     if let Some(guard) = &instance {
         app.set_remote_control(guard);
+        if fresh_profile {
+            app.enable_initial_web_import();
+        }
     }
     #[cfg(feature = "demo")]
     if demo {

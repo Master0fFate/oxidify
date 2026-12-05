@@ -145,6 +145,15 @@ impl AppDirs {
         imported
     }
 
+    pub fn is_fresh_profile(&self) -> bool {
+        [&self.config, &self.state]
+            .into_iter()
+            .all(|dir| match std::fs::read_dir(dir) {
+                Ok(mut entries) => entries.next().is_none(),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.json")
     }
