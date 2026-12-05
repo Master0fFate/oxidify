@@ -329,10 +329,10 @@ mod windows_profile {
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
         FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
         GetVolumeInformationByHandleW, READ_CONTROL, SetFileInformationByHandle, VOLUME_NAME_GUID,
         WRITE_DAC, WRITE_OWNER,
@@ -564,7 +564,9 @@ mod windows_profile {
                 Self::Prepare(detail) => ("WSP-profile-prepare", "parent", detail),
                 Self::Verify(detail) => ("WSP-profile-verify", "parent", detail),
                 Self::Helper(HelperFailure::Location(detail)) => ("WSP-location", "helper", detail),
-                Self::Helper(HelperFailure::Verify(detail)) => ("WSP-child-verify", "helper", detail),
+                Self::Helper(HelperFailure::Verify(detail)) => {
+                    ("WSP-child-verify", "helper", detail)
+                }
             };
             format!("{} [{stage} actor={actor} {detail}]", super::PROFILE_ERROR)
         }
@@ -728,8 +730,12 @@ mod windows_profile {
     }
 
     pub(super) fn locate(path: &Path, credentials: &Path) -> io::Result<ProfilePath> {
-        let parent = path.parent().ok_or_else(|| reject(Policy::ProfileParentMissing))?;
-        let name = path.file_name().ok_or_else(|| reject(Policy::ProfileNameMissing))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| reject(Policy::ProfileParentMissing))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| reject(Policy::ProfileNameMissing))?;
         check_component(name).map_err(at(Scope::Profile))?;
         let mut ancestors = pin_ancestors(credentials, false)?;
         let credentials_handle = ancestors
@@ -741,7 +747,9 @@ mod windows_profile {
             .map_err(at(Scope::Credentials))?;
         if parent != credentials && parent != checked_parent {
             let alias = pin_ancestors(parent, true)?;
-            let handle = alias.last().ok_or_else(|| reject(Policy::AliasHandleMissing))?;
+            let handle = alias
+                .last()
+                .ok_or_else(|| reject(Policy::AliasHandleMissing))?;
             if file_id(handle).map_err(at(Scope::ParentAlias))? != id {
                 return Err(reject(Policy::ParentAliasMismatch));
             }
@@ -818,7 +826,10 @@ mod windows_profile {
         }
 
         pub(super) fn verify_private(&self) -> io::Result<()> {
-            let directory = self.pin.as_ref().ok_or_else(|| reject(Policy::ProfilePinMissing))?;
+            let directory = self
+                .pin
+                .as_ref()
+                .ok_or_else(|| reject(Policy::ProfilePinMissing))?;
             with_user_sid(|sid| {
                 Descriptor::read(directory)
                     .and_then(|descriptor| descriptor.require_private(sid))
@@ -932,7 +943,8 @@ mod windows_profile {
         }
         let mut absolute = PathBuf::from(prefix.as_os_str());
         absolute.push(r"\");
-        let root = open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE).map_err(at(root_scope))?;
+        let root =
+            open_directory(&absolute, READ_CONTROL, DIRECTORY_SHARE).map_err(at(root_scope))?;
         let volume = final_path_with_flags(&root, VOLUME_NAME_GUID).map_err(at(root_scope))?;
         if !volume
             .as_os_str()
@@ -964,7 +976,9 @@ mod windows_profile {
             let mut components = components.peekable();
             let root_descriptor = Descriptor::read(&root).map_err(at(root_scope))?;
             if !trusted.contains(root_descriptor.owner) {
-                root_descriptor.require_servicing_owner().map_err(at(root_scope))?;
+                root_descriptor
+                    .require_servicing_owner()
+                    .map_err(at(root_scope))?;
             }
             root_descriptor
                 .require_trusted_dacl(&trusted, components.peek().is_none())
@@ -1033,7 +1047,9 @@ mod windows_profile {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .map_err(read(ReadOp::DirectoryOpen))?;
-        let metadata = directory.metadata().map_err(read(ReadOp::DirectoryMetadata))?;
+        let metadata = directory
+            .metadata()
+            .map_err(read(ReadOp::DirectoryMetadata))?;
         if !real_directory(&metadata) {
             return Err(reject(
                 if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -1494,10 +1510,9 @@ pub async fn sign_in(profile_dir: PathBuf, proxy: ProxySetting) -> Outcome {
             Ok(path) => path,
             Err(error) => {
                 #[cfg(windows)]
-                let message = windows_profile::Failure::Location(
-                    windows_profile::Detail::from_io(&error),
-                )
-                .message();
+                let message =
+                    windows_profile::Failure::Location(windows_profile::Detail::from_io(&error))
+                        .message();
                 #[cfg(not(windows))]
                 let message = {
                     drop(error);
@@ -1796,7 +1811,9 @@ async fn check_browser(
         Ok(Some(Reply::BrowserStarting)) => {}
         Ok(Some(Reply::Failed(error))) => return Err(AttemptOutcome::Failed(error)),
         Ok(Some(Reply::ProfileFailed(failure))) => {
-            return Err(AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure)));
+            return Err(AttemptOutcome::ProfileFailed(
+                windows_profile::Failure::Helper(failure),
+            ));
         }
         _ => return Err(error()),
     }
@@ -1806,7 +1823,9 @@ async fn check_browser(
         Ok(Some(Reply::Browser(process))) => process,
         Ok(Some(Reply::Failed(error))) => return Err(AttemptOutcome::Failed(error)),
         Ok(Some(Reply::ProfileFailed(failure))) => {
-            return Err(AttemptOutcome::ProfileFailed(windows_profile::Failure::Helper(failure)));
+            return Err(AttemptOutcome::ProfileFailed(
+                windows_profile::Failure::Helper(failure),
+            ));
         }
         _ => return Err(error()),
     };
@@ -1944,18 +1963,18 @@ fn run_child(profile_dir: PathBuf) -> Result<Reply, String> {
         Ok(profile) => profile,
         #[cfg(windows)]
         Err(error) => {
-            return Ok(Reply::ProfileFailed(windows_profile::HelperFailure::Location(
-                windows_profile::Detail::from_io(&error),
-            )));
+            return Ok(Reply::ProfileFailed(
+                windows_profile::HelperFailure::Location(windows_profile::Detail::from_io(&error)),
+            ));
         }
         #[cfg(not(windows))]
         Err(_) => return Err(PROFILE_ERROR.into()),
     };
     #[cfg(windows)]
     if let Err(error) = windows_profile::verify(&profile) {
-        return Ok(Reply::ProfileFailed(windows_profile::HelperFailure::Verify(
-            windows_profile::Detail::from_io(&error),
-        )));
+        return Ok(Reply::ProfileFailed(
+            windows_profile::HelperFailure::Verify(windows_profile::Detail::from_io(&error)),
+        ));
     }
     let profile_dir = profile.path.clone();
     #[cfg(unix)]
