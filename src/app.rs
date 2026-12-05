@@ -456,6 +456,7 @@ pub struct App {
     pub(crate) show_sign_in: bool,
     pub(crate) show_onboarding: bool,
     initial_web_import: InitialWebImport,
+    spotify_web_initialized: bool,
     local_engine_started: bool,
     pending_local_playlist: Option<(u64, Option<usize>, u32)>,
     pub(crate) demo_local_mode: bool,
@@ -725,6 +726,7 @@ impl App {
             show_sign_in: false,
             show_onboarding: false,
             initial_web_import: InitialWebImport::Unavailable,
+            spotify_web_initialized: false,
             local_engine_started: false,
             pending_local_playlist: None,
             demo_local_mode: false,
@@ -830,6 +832,10 @@ impl App {
 
     pub(crate) fn initial_web_import_visible(&self) -> bool {
         self.initial_web_import == InitialWebImport::Open
+    }
+
+    pub(crate) fn can_start_spotify_web_sign_in(&self) -> bool {
+        !self.initial_web_import_visible() || self.spotify_web_initialized
     }
 
     pub fn sign_in_visible(&self) -> bool {
@@ -1523,6 +1529,7 @@ impl App {
             match event {
                 Event::Auth(status) => self.handle_auth(status),
                 Event::SpotifyWebSession(session) => {
+                    self.spotify_web_initialized = true;
                     let same_account = matches!(
                         (&self.spotify_web, &session),
                         (WebSession::SignedIn { id: current, .. }, WebSession::SignedIn { id, .. }) if current == id
@@ -7456,7 +7463,10 @@ impl App {
             }
             Action::CancelSignIn => self.backend.send(Command::CancelSignIn),
             Action::SpotifyWebSignIn => {
-                if !self.offline {
+                if !self.offline && self.can_start_spotify_web_sign_in() {
+                    if self.initial_web_import_visible() {
+                        self.spotify_web = WebSession::WaitingForSignIn;
+                    }
                     self.backend.send(Command::SpotifyWebSignIn);
                 }
             }

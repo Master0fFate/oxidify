@@ -126,7 +126,15 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
     ui.add_space(10.0);
 
     let importing = app.spotify_playlist_import_pending;
-    import_options(ui, &palette, &app.spotify_web, &mut app.actions, !importing);
+    let web_sign_in_enabled = app.can_start_spotify_web_sign_in();
+    import_options(
+        ui,
+        &palette,
+        &app.spotify_web,
+        &mut app.actions,
+        !importing,
+        web_sign_in_enabled,
+    );
     if app.show_onboarding && app.is_connected() && app.user.is_some() {
         paragraph(ui, &palette, "You’re already connected to Spotify.");
         return;
@@ -170,6 +178,7 @@ fn import_options(
     web: &WebSession,
     actions: &mut Vec<Action>,
     onboarding: bool,
+    web_sign_in_enabled: bool,
 ) {
     theme::text(ui, "Import from Spotify", theme::bold(22.0), palette.text);
     match web {
@@ -192,7 +201,13 @@ fn import_options(
             if let WebSession::Failed(error) = status {
                 wrapped(ui, error, theme::regular(14.0), palette.danger);
             }
-            if secondary_button(ui, "Sign in to import Spotify playlists").clicked() {
+            if ui
+                .add_enabled_ui(web_sign_in_enabled, |ui| {
+                    secondary_button(ui, "Sign in to import Spotify playlists")
+                })
+                .inner
+                .clicked()
+            {
                 actions.push(Action::OpenSpotifyWebPlaylistPicker);
                 actions.push(Action::SpotifyWebSignIn);
             }
