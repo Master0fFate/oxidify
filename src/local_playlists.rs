@@ -8,7 +8,7 @@ use crate::api::models::Track;
 pub(crate) const MAX_TRACKS: usize = 5_000;
 pub(crate) const MAX_PLAYLISTS: usize = 50;
 pub(crate) const LIKED_SONGS_ID: &str = "collection";
-const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_SPOTIFY_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) type RecordingOptions = Vec<Option<Vec<Candidate>>>;
@@ -23,6 +23,8 @@ pub struct LocalPlaylist {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spotify_cover: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_source: Option<YouTubePlaylistSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_cover: Option<u64>,
 }
 
@@ -30,6 +32,15 @@ pub struct LocalPlaylist {
 pub struct SpotifyPlaylistSource {
     pub playlist_id: String,
     pub account_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_link: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct YouTubePlaylistSource {
+    pub playlist_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,6 +181,7 @@ pub(crate) fn spotify_export_playlists(
             tracks,
             spotify_source: None,
             spotify_cover: None,
+            youtube_source: None,
             custom_cover: None,
         });
     }
@@ -316,6 +328,7 @@ impl LocalPlaylist {
             tracks,
             spotify_source: None,
             spotify_cover: None,
+            youtube_source: None,
             custom_cover: None,
         })
     }
@@ -329,16 +342,22 @@ impl LocalPlaylist {
                     .filter(|url| spotify_cover_url(url))
                     .map(str::to_owned)
             })
+            .or_else(|| {
+                let source = self.youtube_source.as_ref()?;
+                crate::images::youtube_playlist_cover(
+                    source.cover.as_deref()?,
+                    Some(&source.playlist_id),
+                )
+                .map(Into::into)
+            })
     }
 
     pub(crate) fn pasted_track_index(&self, track: &crate::player::LocalTrack) -> Option<usize> {
-        let (playlist, index) = track.uri.strip_prefix("oxidify:local:")?.split_once(':')?;
-        if playlist.parse::<u64>().ok()? != self.id {
-            return None;
-        }
-        let index = index.parse::<usize>().ok()?;
+        let (index, video) = self.local_row(&track.uri)?;
         let same_song = |row: &LocalPlaylistTrack| {
             row.spotify_id.is_none()
+                && video
+                    .is_none_or(|id| row.recording().is_some_and(|candidate| candidate.id == id))
                 && row.title.trim() == track.title
                 && row.artist.as_deref().filter(|name| !name.trim().is_empty())
                     == track.artists.first().map(String::as_str)
@@ -353,6 +372,17 @@ impl LocalPlaylist {
             .filter(|(_, row)| same_song(row));
         let (index, _) = matches.next()?;
         matches.next().is_none().then_some(index)
+    }
+
+    pub(crate) fn local_row<'a>(&self, uri: &'a str) -> Option<(usize, Option<&'a str>)> {
+        let (playlist, row) = uri.strip_prefix("oxidify:local:")?.split_once(':')?;
+        if playlist.parse::<u64>().ok()? != self.id {
+            return None;
+        }
+        let (index, video) = row
+            .split_once(':')
+            .map_or((row, None), |(index, video)| (index, Some(video)));
+        Some((index.parse().ok()?, video))
     }
 
     pub(crate) fn reuse_spotify_metadata(&mut self, previous: &[LocalPlaylistTrack]) {
@@ -535,7 +565,7 @@ impl LocalPlaylistTrack {
                     .is_some_and(|artist| !artist.trim().is_empty()))
     }
 
-    fn recording(&self) -> Option<&Candidate> {
+    pub(crate) fn recording(&self) -> Option<&Candidate> {
         self.selected
             .as_ref()
             .filter(|candidate| crate::util::valid_youtube_id(&candidate.id))
@@ -614,7 +644,7 @@ fn spotify_track_id(input: &str) -> Option<String> {
     spotify_item_id(input, "track")
 }
 
-fn spotify_item_id(input: &str, expected_kind: &str) -> Option<String> {
+pub(crate) fn spotify_item_id(input: &str, expected_kind: &str) -> Option<String> {
     if let Some(uri) = input.strip_prefix("spotify:") {
         let (kind, id) = uri.split_once(':')?;
         return (kind == expected_kind && valid_spotify_id(id)).then(|| id.to_owned());
@@ -682,12 +712,19 @@ pub(crate) fn local_tracks(playlist: &LocalPlaylist) -> Vec<crate::player::Local
         .iter()
         .enumerate()
         .map(|(index, track)| {
+            let recording = track.recording();
             let uri = track
                 .spotify_id
                 .as_deref()
                 .filter(|id| valid_spotify_id(id))
                 .map(|id| format!("spotify:track:{id}"))
-                .unwrap_or_else(|| format!("oxidify:local:{}:{index}", playlist.id));
+                .unwrap_or_else(|| {
+                    if let Some(video) = recording.filter(|_| playlist.youtube_source.is_some()) {
+                        format!("oxidify:local:{}:{index}:{}", playlist.id, video.id)
+                    } else {
+                        format!("oxidify:local:{}:{index}", playlist.id)
+                    }
+                });
             let artists: Vec<String> = track
                 .artist
                 .as_deref()
@@ -695,7 +732,6 @@ pub(crate) fn local_tracks(playlist: &LocalPlaylist) -> Vec<crate::player::Local
                 .map(str::to_string)
                 .into_iter()
                 .collect();
-            let recording = track.recording();
             let title = match (track.title.trim(), recording) {
                 ("", Some(candidate)) if candidate.title.trim().is_empty() => "Local recording",
                 ("", Some(candidate)) => candidate.title.trim(),
@@ -758,6 +794,7 @@ mod tests {
             ],
             spotify_source: None,
             spotify_cover: None,
+            youtube_source: None,
             custom_cover: None,
         }
     }

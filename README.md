@@ -222,10 +222,19 @@ You don’t need Spotify Premium or a developer app to import and play local
 playlists in Oxidify:
 
 - **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection. Tracks with valid metadata are imported even when Spotify marks them unplayable; alternate local audio looks for third-party recordings.
-- **Paste track list:** In the Spotify desktop app, select the songs in
-  a playlist and copy them. Paste the track links into Oxidify. Paste
-  individual track links, not the playlist link. In Your Library, the paste
-  screen flags invalid lines before saving.
+- **Paste track list or playlist links:** Copy individual songs from Spotify
+  desktop, or enter `Artist - Title` one song per line. The paste screen
+  flags invalid lines before saving. To copy whole Spotify playlists, paste
+  one Spotify playlist share link per line instead. Don’t mix playlist
+  links with songs. Even public Spotify playlists require a Spotify session;
+  use **Import with Spotify web sign-in** or an existing developer-app connection.
+  Spotify Development Mode can read tracks only in playlists you own or
+  collaborate on. When Spotify shares a playlist, its name and cover come with it.
+- **Import a YouTube playlist:** Paste public or unlisted YouTube or YouTube
+  Music playlist links, one per line. No YouTube sign-in is needed. Oxidify
+  keeps the original recordings and order, skips unavailable entries, and
+  uses the playlist’s own artwork when YouTube exposes it. It does not
+  search for replacement recordings.
 - **From a Spotify export file:** Request your [Spotify account
   data](https://www.spotify.com/account/privacy/). When it arrives,
   choose **Choose Spotify export file** on the opening screen, or

@@ -124,13 +124,12 @@ The same menu also has ways to import without signing in:
 
 - In Spotify desktop, open a playlist and select a song. Press **Ctrl+A**
   and **Ctrl+C** (**Cmd+A** and **Cmd+C** on Mac) to copy the songs. In
-  Oxidify, choose **Paste track list**, paste the copied links together, and
+  Oxidify, choose **Paste track list or playlist links**, paste the copied links together, and
   choose **Save playlist**. In Your Library, the dialog flags invalid lines;
   fix them or choose **Save valid tracks** to leave them out. You can save
   up to 5,000 songs at once, in their pasted order. If you leave the name blank, the copy is saved as **Spotify
   playlist**. You can also name a playlist and enter one artist and song per
-  line, such as **Daft Punk - One More Time**. A playlist share link needs
-  Spotify Web API access to load its songs.
+  line, such as **Daft Punk - One More Time**.
 - Choose **From a Spotify export file** and download **Account data** from
   your [Spotify privacy settings](https://www.spotify.com/account/privacy/).
   Pick a Playlist JSON file from the download; Oxidify saves the song
@@ -140,6 +139,29 @@ The same menu also has ways to import without signing in:
   **Import playlists**. The whole file must fit within 4 MiB,
   5,000 songs per playlist, and 50 saved playlists total. Repeat for any
   additional playlist files.
+
+To copy whole Spotify playlists by link, use the same paste field with one
+Spotify playlist share link (or `spotify:playlist:` URI) per line. Each link
+creates a separate local copy with the source name and available cover.
+Even public playlists need a working Spotify session. Oxidify uses the
+Spotify web import sign-in if active, otherwise the connected Web API.
+Spotify Development Mode only shares tracks in playlists you own or collaborate on.
+If the connection cannot read a playlist, try the existing web sign-in route,
+or copy its individual songs or use an export where available.
+
+For YouTube or YouTube Music, choose **Import a YouTube playlist**. Open the
+public or unlisted playlist itself and copy its `…/playlist?list=…` link, not
+an individual video’s link. Paste one link per line. Oxidify saves each playlist
+separately, preserves the order and video IDs (including repeats), and skips
+unavailable entries that YouTube identifies. Real playlist artwork is used
+when available, and you can override it with your own cover. These recordings
+can play in alternate local audio without a match search. Lyrics use the
+available song metadata and may not be found for every recording.
+
+Paste playlist links separately from song links or text, and import Spotify
+and YouTube in separate batches. Duplicate links in a batch must be removed;
+playlists already saved from the same source aren’t copied again. If one
+source cannot be read, successfully imported playlists are still kept.
 
 Oxidify searches YouTube for every song as soon as a Spotify import
 finishes, and again whenever you choose **Find matches**. A progress bar and
@@ -203,10 +225,10 @@ other playlists that use the same picture keep it. With Spotify Connect,
 songs that have a Spotify link play on your Spotify device; songs without
 one play in alternate local audio mode.
 
-Imports through a Spotify developer app or web sign-in use the Spotify
-playlist cover from the library listing when one is available. Web import
-accepts only HTTPS covers on Spotify CDN subdomains. If a refresh cannot find
-an accepted cover there, the saved Spotify cover is kept.
+Spotify picker imports use the cover from the library listing when available;
+link imports read it with the playlist metadata. Oxidify accepts only approved
+Spotify CDN URLs for these covers. If a refresh cannot find an accepted cover,
+the saved Spotify cover is kept.
 
 Use the pencil on the playlist cover to choose a JPG, PNG, WebP or BMP
 file. Oxidify saves a square copy on this device and shows it on the playlist

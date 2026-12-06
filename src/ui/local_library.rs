@@ -74,8 +74,17 @@ fn import_menu(app: &mut App, response: &egui::Response) {
             if widgets::menu_item(ui, &palette, None, "Paste Spotify export data") {
                 super::local_playlists::open_spotify_export(ui.ctx());
             }
-            if widgets::menu_item(ui, &palette, None, "Paste track list") {
+            if widgets::menu_item(ui, &palette, None, "Paste track list or playlist links") {
                 super::local_playlists::open_library_paste(ui.ctx());
+            }
+            if widgets::menu_item_enabled(
+                ui,
+                &palette,
+                None,
+                "Import a YouTube playlist",
+                !app.offline,
+            ) {
+                super::local_playlists::open_youtube_import(ui.ctx());
             }
         });
 }

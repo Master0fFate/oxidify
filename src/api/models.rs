@@ -422,6 +422,29 @@ impl Playlist {
     }
 }
 
+#[derive(Debug)]
+pub struct ImportedPlaylist {
+    pub name: String,
+    pub tracks: Vec<Track>,
+    pub skipped: usize,
+    pub cover_url: Option<String>,
+}
+
+pub(crate) fn pick_spotify_playlist_cover(mut images: Vec<Image>) -> Option<String> {
+    images.retain(|image| crate::local_playlists::spotify_cover_url(&image.url));
+    pick_image(&images, 512).map(str::to_owned)
+}
+
+pub(crate) fn spotify_playlist_cover_from_api(images: &serde_json::Value) -> Option<String> {
+    pick_spotify_playlist_cover(
+        images
+            .as_array()?
+            .iter()
+            .filter_map(|image| Image::deserialize(image).ok())
+            .collect(),
+    )
+}
+
 /// A track or an episode, as returned wherever Spotify mixes both.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]

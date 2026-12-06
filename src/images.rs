@@ -41,6 +41,39 @@ pub(crate) fn is_youtube_thumbnail(url: &str) -> bool {
         .is_some_and(crate::util::valid_youtube_id)
 }
 
+pub(crate) fn youtube_playlist_cover(raw: &str, expected_id: Option<&str>) -> Option<url::Url> {
+    if raw.len() > 2048 || raw.chars().any(|ch| ch.is_control()) {
+        return None;
+    }
+    let mut url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https"
+        || !matches!(url.host_str()?, "i.ytimg.com" | "i9.ytimg.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    let family = path.next()?;
+    let id = path.next()?;
+    let filename = path.next()?;
+    if !matches!(family, "pl_c" | "s_p")
+        || !(2..=128).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || expected_id.is_some_and(|expected| id != expected)
+        || filename.is_empty()
+        || path.next().is_some()
+        || (family == "s_p" && filename == "maxresdefault.jpg" && url.query().is_none())
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url)
+}
+
 pub(crate) fn playlist_cover_url(id: u64) -> String {
     format!("{PLAYLIST_COVER_PREFIX}{id}.jpg")
 }

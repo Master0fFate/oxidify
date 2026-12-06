@@ -31,13 +31,14 @@ pub use engine::{AlternateHandle, spawn};
 pub use hydrate::{MAX_TRACKS as MAX_QUEUE_TRACKS, local_from_track};
 pub use matching::{Candidate, TrackQuery, normalize_query, rank_candidates};
 pub(crate) use native_youtube::NativeYoutube;
-pub(crate) use provider::Resolver;
+pub(crate) use provider::{Resolver, import_youtube_playlist};
 pub use review::{Assessment, Verdict, assess_match};
 pub(crate) use review::{
     bulk_suggestion, confirms_catalog_track, playlist_match, playlist_match_title,
 };
 pub use session::Session;
 pub use streams::{AudioStream, select_audio_stream};
+pub use ytdlp::YoutubePlaylistImport;
 
 use crate::settings::Settings;
 

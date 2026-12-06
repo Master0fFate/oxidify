@@ -18,7 +18,7 @@ use crate::backend::{
 use crate::discord::{DiscordPresence, Presence};
 use crate::local_playlists::{
     LocalPlaylist, LocalTrackLookupFailure, LocalTrackMatches, LocalTrackSearch, MAX_PLAYLISTS,
-    RecordingOptions, SpotifyPlaylistSource,
+    RecordingOptions, SpotifyPlaylistSource, YouTubePlaylistSource,
 };
 use crate::media::{MediaCommand, MediaState, MediaTrack};
 use crate::media_controls::MediaService;
@@ -27,6 +27,7 @@ use crate::paths::AppDirs;
 use crate::player::{
     EngineConfig, LoadSpec, LocalState, LocalTrack, Playback, PlayerCommand, RepeatMode,
 };
+use crate::playlist_links::{self, PlaylistLink, PlaylistPaste};
 use crate::settings::{self, PlaybackBackend, SessionState, Settings, ThemeChoice};
 use crate::single_instance::ControlCommand;
 use crate::theme::{self, Palette};
@@ -194,6 +195,19 @@ struct PlaylistCoverPicker {
 }
 
 struct SpotifyExportPicker(oneshot::Receiver<Result<Option<String>, String>>);
+
+struct PlaylistLinkImport {
+    request: u64,
+    links: VecDeque<(usize, PlaylistLink)>,
+    spotify: Option<(String, bool)>,
+    current: Option<(u64, usize)>,
+    saved: usize,
+    first_saved: Option<u64>,
+    skipped: usize,
+    duplicates: usize,
+    failed: usize,
+    first_error: Option<String>,
+}
 
 struct SpotifyPlaylistImport {
     request: u64,
@@ -378,6 +392,8 @@ pub struct App {
     pub sign_in_url: Option<String>,
     pub(crate) spotify_playlist_import_pending: bool,
     spotify_playlist_import: Option<SpotifyPlaylistImport>,
+    playlist_link_import: Option<PlaylistLinkImport>,
+    pub(crate) last_playlist_link_import: Option<(u64, Result<(), String>)>,
     playlist_cover_picker: Option<PlaylistCoverPicker>,
     spotify_export_picker: Option<SpotifyExportPicker>,
     pending_thumbnail_discards: HashSet<String>,
@@ -667,6 +683,8 @@ impl App {
             sign_in_url: None,
             spotify_playlist_import_pending: false,
             spotify_playlist_import: None,
+            playlist_link_import: None,
+            last_playlist_link_import: None,
             playlist_cover_picker: None,
             spotify_export_picker: None,
             pending_thumbnail_discards: HashSet::new(),
@@ -1182,11 +1200,11 @@ impl App {
     pub fn now_playing(&self) -> Option<NowPlaying> {
         if self.local.is_active() {
             let track = self.local.track.as_ref()?;
-            let cached = track
+            let id = track
                 .uri
-                .rsplit(':')
-                .next()
-                .and_then(|id| self.track_cache.get(id));
+                .strip_prefix("spotify:track:")
+                .filter(|id| crate::local_playlists::valid_spotify_id(id));
+            let cached = id.and_then(|id| self.track_cache.get(id));
             let artists = cached
                 .map(|cached| cached.artists.clone())
                 .unwrap_or_else(|| {
@@ -1226,7 +1244,7 @@ impl App {
                 device_name: None,
                 device_kind: None,
                 uri: track.uri.clone(),
-                id: util::uri_id(&track.uri).map(str::to_string),
+                id: id.map(str::to_owned),
                 title: track.title.clone(),
                 subtitle: track.artist_names(),
                 artists,
@@ -1564,6 +1582,13 @@ impl App {
                     request,
                     result,
                 } => self.finish_spotify_web_playlist_import(&id, request, result),
+                Event::YouTubePlaylistImport {
+                    request,
+                    id,
+                    result,
+                } => {
+                    self.finish_youtube_playlist_import(request, id, result);
+                }
                 Event::Playback(status) => self.handle_playback(status),
                 Event::Receivers(receivers) => self.receivers = receivers,
                 Event::ReceiverActivated { name, result } => {
@@ -1883,6 +1908,7 @@ impl App {
         {
             self.spotify_playlist_import = None;
         }
+        self.cancel_playlist_link_import(false);
         self.library = Library {
             playlists_generation: self.library.playlists_generation,
             ..Library::default()
@@ -2424,7 +2450,7 @@ impl App {
                     .iter()
                     .filter_map(|track| track.spotify_id.clone())
                     .collect();
-                self.store_local_playlist(playlist, replace)?;
+                self.store_local_playlist(playlist, replace, true)?;
                 self.auto_match_local_playlist(id, spotify_ids, library_matching);
                 Ok(())
             });
@@ -2652,6 +2678,7 @@ impl App {
         &mut self,
         mut playlist: LocalPlaylist,
         replace: Option<u64>,
+        open: bool,
     ) -> Result<(), String> {
         if replace.is_some_and(|id| self.local_playlist_matching.contains(&id)) {
             return Err("Wait for the recording search to finish before replacing tracks.".into());
@@ -2701,9 +2728,10 @@ impl App {
                 return Err("Couldn’t save the playlist on this device.".into());
             }
         }
-        self.local_playlist_selected = Some(id);
         self.local_playlist_revision = self.local_playlist_revision.wrapping_add(1);
-        self.open_imported_playlist(id);
+        if open {
+            self.open_imported_playlist(id);
+        }
         if ambiguous_recordings {
             self.toast("Some chosen recordings could not be matched to duplicate songs after refresh. Review those songs again.");
         }
@@ -2711,6 +2739,7 @@ impl App {
     }
 
     fn open_imported_playlist(&mut self, id: u64) {
+        self.local_playlist_selected = Some(id);
         self.show_sign_in = false;
         self.show_onboarding = false;
         self.spotify_playlist_import_pending = false;
@@ -2910,15 +2939,257 @@ impl App {
         self.optimistic_playing.is_some_and(|(playing, _)| playing)
     }
 
+    pub(crate) fn playlist_links_importing(&self, request: u64) -> bool {
+        self.playlist_link_import
+            .as_ref()
+            .is_some_and(|batch| batch.request == request)
+    }
+
+    fn start_playlist_link_import(&mut self, request: u64, text: &str, youtube_only: bool) {
+        let result = self.prepare_playlist_link_import(request, text, youtube_only);
+        match result {
+            Ok(batch) => {
+                self.last_playlist_link_import = None;
+                self.playlist_link_import = Some(batch);
+                self.import_next_playlist_link();
+            }
+            Err(error) => self.last_playlist_link_import = Some((request, Err(error))),
+        }
+    }
+
+    fn prepare_playlist_link_import(
+        &self,
+        request: u64,
+        text: &str,
+        youtube_only: bool,
+    ) -> Result<PlaylistLinkImport, String> {
+        if self.offline {
+            return Err("Playlist links can’t be imported offline.".into());
+        }
+        if self.spotify_playlist_import.is_some() || self.playlist_link_import.is_some() {
+            return Err("Wait for the current playlist import to finish.".into());
+        }
+        let PlaylistPaste::Links(mut links) = playlist_links::validate(text, youtube_only)? else {
+            return Err("Paste a playlist link first.".into());
+        };
+        let Some((_, first)) = links.first() else {
+            return Err("Paste a playlist link first.".into());
+        };
+        let spotify = if matches!(first, PlaylistLink::Spotify(_)) {
+            match &self.spotify_web {
+                WebSession::SignedIn { id, .. } => Some((id.clone(), true)),
+                _ => {
+                    let account = self.user_id().filter(|_| self.is_connected()).ok_or(
+                        "Reading a Spotify playlist link requires a Spotify session, even for public playlists. Use Import with Spotify web sign-in, then paste the link again.",
+                    )?;
+                    Some((account.to_owned(), false))
+                }
+            }
+        } else {
+            None
+        };
+        let count = links.len();
+        links.retain(|(_, link)| {
+            !self
+                .settings
+                .local_playlists
+                .iter()
+                .any(|saved| match link {
+                    PlaylistLink::Spotify(id) => {
+                        saved.spotify_source.as_ref().is_some_and(|source| {
+                            source.playlist_id == *id
+                                && spotify
+                                    .as_ref()
+                                    .is_some_and(|(account, _)| source.account_id == *account)
+                        })
+                    }
+                    PlaylistLink::YouTube { id, .. } => saved
+                        .youtube_source
+                        .as_ref()
+                        .is_some_and(|source| source.playlist_id == *id),
+                })
+        });
+        let duplicates = count - links.len();
+        if links.is_empty() {
+            return Err(
+                "These playlists are already in Your Library. No copies were added.".into(),
+            );
+        }
+        if links.len() > MAX_PLAYLISTS.saturating_sub(self.settings.local_playlists.len()) {
+            return Err(format!(
+                "There isn’t room for all these playlists. You can save up to {MAX_PLAYLISTS} local playlists."
+            ));
+        }
+        Ok(PlaylistLinkImport {
+            request,
+            links: links.into(),
+            spotify,
+            current: None,
+            saved: 0,
+            first_saved: None,
+            skipped: 0,
+            duplicates,
+            failed: 0,
+            first_error: None,
+        })
+    }
+
+    fn import_next_playlist_link(&mut self) {
+        let Some(batch) = self.playlist_link_import.as_mut() else {
+            return;
+        };
+        let Some((line, link)) = batch.links.pop_front() else {
+            self.finish_playlist_link_import(None);
+            return;
+        };
+        let request = next_view_revision();
+        batch.current = Some((request, line));
+        match link {
+            PlaylistLink::Spotify(id) => {
+                let Some((account_id, through_web)) = batch.spotify.clone() else {
+                    return;
+                };
+                self.dispatch_spotify_playlist_import(SpotifyPlaylistImport {
+                    request,
+                    source: SpotifyPlaylistSource {
+                        playlist_id: id,
+                        account_id,
+                        by_link: true,
+                    },
+                    name: "Spotify playlist".into(),
+                    replace: None,
+                    cover: None,
+                    through_web,
+                });
+            }
+            PlaylistLink::YouTube { id, music } => {
+                self.backend
+                    .send(Command::ImportYouTubePlaylist { request, id, music });
+            }
+        }
+    }
+
+    fn finish_youtube_playlist_import(
+        &mut self,
+        request: u64,
+        id: String,
+        result: Result<crate::alternate::YoutubePlaylistImport, String>,
+    ) {
+        if !self.playlist_link_import.as_ref().is_some_and(|batch| {
+            batch.spotify.is_none() && batch.current.is_some_and(|(current, _)| current == request)
+        }) {
+            return;
+        }
+        let result = result.and_then(|import| {
+            let playlist = LocalPlaylist {
+                id: rand::random(),
+                name: import.name,
+                tracks: import.tracks,
+                spotify_source: None,
+                spotify_cover: None,
+                youtube_source: Some(YouTubePlaylistSource {
+                    playlist_id: id,
+                    cover: import.artwork,
+                }),
+                custom_cover: None,
+            };
+            let id = playlist.id;
+            self.store_local_playlist(playlist, None, false)?;
+            Ok((id, import.skipped))
+        });
+        self.finish_playlist_link_item(request, result);
+    }
+
+    fn finish_playlist_link_item(&mut self, request: u64, result: Result<(u64, usize), String>) {
+        let Some(batch) = self.playlist_link_import.as_mut() else {
+            return;
+        };
+        let Some((current, line)) = batch.current else {
+            return;
+        };
+        if request != current {
+            return;
+        }
+        match result {
+            Ok((id, skipped)) => {
+                batch.saved += 1;
+                batch.first_saved.get_or_insert(id);
+                batch.skipped += skipped;
+            }
+            Err(error) => {
+                batch.failed += 1;
+                batch
+                    .first_error
+                    .get_or_insert_with(|| format!("Line {line}: {error}"));
+            }
+        }
+        self.import_next_playlist_link();
+    }
+
+    fn cancel_playlist_link_import(&mut self, through_web: bool) {
+        if self.playlist_link_import.as_ref().is_some_and(|batch| {
+            batch
+                .spotify
+                .as_ref()
+                .is_some_and(|(_, web)| *web == through_web)
+        }) {
+            self.finish_playlist_link_import(Some(
+                "Spotify sign-in changed. Import was interrupted.",
+            ));
+        }
+    }
+
+    fn finish_playlist_link_import(&mut self, interrupted: Option<&str>) {
+        let Some(batch) = self.playlist_link_import.take() else {
+            return;
+        };
+        let summary = if batch.skipped > 0 || batch.duplicates > 0 {
+            format!(
+                "Saved {} · {} unavailable or unsupported items skipped · {} already in Your Library.",
+                batch.saved, batch.skipped, batch.duplicates
+            )
+        } else {
+            format!(
+                "Saved {} playlist{}.",
+                batch.saved,
+                if batch.saved == 1 { "" } else { "s" }
+            )
+        };
+        let result = if let Some(reason) = interrupted {
+            Err(format!("{summary} {reason}"))
+        } else if let Some(error) = batch.first_error {
+            Err(format!(
+                "{summary} {} couldn’t be imported. {error}",
+                batch.failed
+            ))
+        } else {
+            Ok(())
+        };
+        if interrupted.is_none()
+            && let Some(id) = batch.first_saved
+        {
+            self.open_imported_playlist(id);
+        }
+        if let Err(error) = &result {
+            self.toast_error(error.clone());
+        } else {
+            self.toast(summary);
+        }
+        self.last_playlist_link_import = Some((batch.request, result));
+    }
+
     fn start_spotify_playlist_import(&mut self, id: String, refresh: Option<u64>) {
-        if self.offline || self.spotify_playlist_import.is_some() {
+        if self.offline
+            || self.spotify_playlist_import.is_some()
+            || self.playlist_link_import.is_some()
+        {
             return;
         }
         let through_web = if let Some(playlist_id) = refresh {
             self.settings.local_playlists.iter().find(|playlist| playlist.id == playlist_id)
                 .and_then(|playlist| playlist.spotify_source.as_ref())
                 .is_some_and(|source| matches!(&self.spotify_web, WebSession::SignedIn { id, .. } if *id == source.account_id)
-                    && (source.playlist_id == crate::web_player::LIKED_SONGS_ID || self.spotify_web_picker || self.user_id() != Some(source.account_id.as_str())))
+                    && (source.by_link || source.playlist_id == crate::web_player::LIKED_SONGS_ID || self.spotify_web_picker || self.user_id() != Some(source.account_id.as_str())))
         } else {
             self.spotify_web_picker
         };
@@ -2933,16 +3204,20 @@ impl App {
         let Some(account_id) = account_id else {
             return;
         };
-        let source = SpotifyPlaylistSource {
+        let mut source = SpotifyPlaylistSource {
             playlist_id: id,
             account_id,
+            by_link: false,
         };
-        let saved = self
-            .settings
-            .local_playlists
-            .iter()
-            .find(|playlist| playlist.spotify_source.as_ref() == Some(&source));
+        let saved = self.settings.local_playlists.iter().find(|playlist| {
+            playlist.spotify_source.as_ref().is_some_and(|saved| {
+                saved.playlist_id == source.playlist_id && saved.account_id == source.account_id
+            })
+        });
         let replace = saved.map(|playlist| playlist.id);
+        source.by_link = saved
+            .and_then(|playlist| playlist.spotify_source.as_ref())
+            .is_some_and(|saved| saved.by_link);
         if replace.is_some_and(|id| self.local_playlist_matching.contains(&id)) {
             self.local_playlist_error = Some(
                 "Wait for the recording search to finish before refreshing from Spotify.".into(),
@@ -2995,14 +3270,25 @@ impl App {
             cover,
             through_web,
         };
-        if through_web {
-            let id = import.source.playlist_id.clone();
-            self.backend
-                .send(Command::SpotifyWebPlaylist { id, request });
+        self.dispatch_spotify_playlist_import(import);
+    }
+
+    fn dispatch_spotify_playlist_import(&mut self, import: SpotifyPlaylistImport) {
+        let id = import.source.playlist_id.clone();
+        let request = import.request;
+        let by_link = import.source.by_link;
+        if import.through_web {
+            self.backend.send(Command::SpotifyWebPlaylist {
+                id,
+                request,
+                by_link,
+            });
         } else {
-            let id = import.source.playlist_id.clone();
-            self.backend
-                .api(ApiRequest::ImportSpotifyPlaylist { id, request });
+            self.backend.api(ApiRequest::ImportSpotifyPlaylist {
+                id,
+                request,
+                by_link,
+            });
         }
         self.spotify_playlist_import = Some(import);
     }
@@ -3011,7 +3297,7 @@ impl App {
         &mut self,
         id: &str,
         request: u64,
-        result: crate::backend::ApiResult<Vec<Track>>,
+        result: crate::backend::ApiResult<crate::web_player::ImportedPlaylist>,
     ) {
         if !self
             .spotify_playlist_import
@@ -3024,19 +3310,22 @@ impl App {
             return;
         };
         if !self.is_connected() || self.user_id() != Some(import.source.account_id.as_str()) {
+            self.cancel_playlist_link_import(false);
             return;
         }
+        let by_link = import.source.by_link;
         let result = result
             .map_err(|error| {
-                if error.status() == Some(403) {
+                if by_link && matches!(error.status(), Some(403 | 404)) {
+                    "Spotify didn’t share this playlist with the connected app. Check the link or try Import with Spotify web sign-in.".into()
+                } else if error.status() == Some(403) {
                     "Spotify didn’t share the songs in this playlist. Choose one you own or can edit.".into()
                 } else {
                     error.to_string()
                 }
             })
-            .map_err(|error| (error, 0))
-            .and_then(|tracks| self.store_spotify_import(import, tracks, 0));
-        self.settle_spotify_import(result);
+            ;
+        self.complete_spotify_playlist_import(import, result);
     }
 
     fn cancel_spotify_web_import(&mut self) {
@@ -3048,6 +3337,7 @@ impl App {
             self.spotify_playlist_import = None;
             self.local_playlist_error = Some("Spotify import was interrupted. Try again.".into());
         }
+        self.cancel_playlist_link_import(true);
     }
 
     fn finish_spotify_web_playlist_import(
@@ -3070,16 +3360,45 @@ impl App {
             &self.spotify_web,
             WebSession::SignedIn { id, .. } if *id == import.source.account_id
         ) {
+            self.cancel_playlist_link_import(true);
             return;
         }
+        self.complete_spotify_playlist_import(import, result);
+    }
+
+    fn complete_spotify_playlist_import(
+        &mut self,
+        mut import: SpotifyPlaylistImport,
+        result: Result<crate::web_player::ImportedPlaylist, String>,
+    ) {
+        let request = import.request;
+        let batch = self
+            .playlist_link_import
+            .as_ref()
+            .and_then(|batch| batch.current)
+            .is_some_and(|(current, _)| current == request);
         let result = result.map_err(|error| (error, 0)).and_then(|imported| {
-            let import = SpotifyPlaylistImport {
-                name: imported.name,
-                ..import
-            };
-            self.store_spotify_import(import, imported.tracks, imported.skipped)
+            if import.through_web || !imported.name.trim().is_empty() {
+                import.name = imported.name;
+            }
+            import.cover = imported.cover_url.or(import.cover);
+            self.store_spotify_import(import, imported.tracks, imported.skipped, !batch)
         });
-        self.settle_spotify_import(result);
+        if batch {
+            if let Ok((id, _)) = result
+                && let Some(index) = self.local_playlist_index(id)
+            {
+                let spotify_ids = self.settings.local_playlists[index]
+                    .tracks
+                    .iter()
+                    .filter_map(|track| track.spotify_id.clone())
+                    .collect();
+                self.auto_match_local_playlist(id, spotify_ids, false);
+            }
+            self.finish_playlist_link_item(request, result.map_err(|(error, _)| error));
+        } else {
+            self.settle_spotify_import(result);
+        }
     }
 
     fn store_spotify_import(
@@ -3087,6 +3406,7 @@ impl App {
         import: SpotifyPlaylistImport,
         tracks: Vec<Track>,
         skipped: usize,
+        open: bool,
     ) -> Result<(u64, usize), (String, usize)> {
         if tracks.is_empty() && import.replace.is_none() {
             return Err((
@@ -3105,10 +3425,11 @@ impl App {
             tracks: tracks.into_iter().map(Into::into).collect(),
             spotify_source: Some(import.source),
             spotify_cover: import.cover,
+            youtube_source: None,
             custom_cover: None,
         };
         let id = import.replace.unwrap_or(playlist.id);
-        self.store_local_playlist(playlist, import.replace)
+        self.store_local_playlist(playlist, import.replace, open)
             .map(|()| (id, skipped))
             .map_err(|error| (error, skipped))
     }
@@ -4497,6 +4818,7 @@ impl App {
                 || self.saved.contains_key(&uri)
                 || self.saved_pending.contains_key(&uri)
                 || uri.starts_with("spotify:local")
+                || uri.starts_with("oxidify:local:")
             {
                 continue;
             }
@@ -7521,6 +7843,30 @@ impl App {
             }
             Action::ImportLibraryTrackList { name, text } => {
                 self.import_local_playlist(name, text, None, true);
+            }
+            Action::ImportPlaylistLinks {
+                request,
+                text,
+                youtube_only,
+            } => {
+                self.start_playlist_link_import(request, &text, youtube_only);
+            }
+            Action::StopPlaylistLinkImport(request) => {
+                if self.playlist_links_importing(request) {
+                    if self
+                        .playlist_link_import
+                        .as_ref()
+                        .and_then(|batch| batch.current)
+                        .is_some_and(|(current, _)| {
+                            self.spotify_playlist_import
+                                .as_ref()
+                                .is_some_and(|import| import.request == current)
+                        })
+                    {
+                        self.spotify_playlist_import = None;
+                    }
+                    self.finish_playlist_link_import(Some("Import stopped."));
+                }
             }
             Action::OpenLocalPlaylist(id) => self.local_playlist_selected = Some(id),
             Action::ShowSignIn => {
@@ -10910,6 +11256,7 @@ mod tests {
             ],
             spotify_source: None,
             spotify_cover: None,
+            youtube_source: None,
             custom_cover: None,
         }
     }

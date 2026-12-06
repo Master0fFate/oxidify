@@ -13,15 +13,30 @@ use super::cookies::RunCookies;
 use super::matching::Candidate;
 use super::piped::sanitize_video_id;
 use super::streams::AudioStream;
+use crate::images::youtube_playlist_cover;
+use crate::local_playlists::{LocalPlaylistTrack, MAX_TRACKS};
 use crate::settings::ProxySetting;
+use crate::util::valid_youtube_id;
 
 const MAX_STDOUT: usize = 8 * 1024 * 1024;
 const MAX_STDERR: usize = 4096;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(15);
+const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(60);
+const PLAYLIST_HEADER: &str =
+    "playlist:%(.{id,_type,title,playlist_count,requested_entries,thumbnail,thumbnails})j";
+const PLAYLIST_ENTRIES: &str = "playlist:%(entries.:.{id,_type,ie_key,title,track,artist,artists,creators,uploader,channel,duration,availability,live_status}|[])j";
 /// Audio YouTube actually publishes that this player can decode.
 /// No HLS, no Opus/WebM, no muxed video. `140` is AAC ~128 kbps.
 const AUDIO_FORMAT: &str = "140/139/bestaudio[ext=m4a]/bestaudio[acodec*=mp4a]/bestaudio[ext=mp3]";
+
+#[derive(Debug)]
+pub struct YoutubePlaylistImport {
+    pub name: String,
+    pub tracks: Vec<LocalPlaylistTrack>,
+    pub artwork: Option<String>,
+    pub skipped: usize,
+}
 
 #[derive(Clone)]
 pub struct YtDlp {
@@ -96,9 +111,38 @@ impl YtDlp {
                     &format!("ytsearch8:{query}"),
                 ],
                 SEARCH_TIMEOUT,
+                true,
             )
             .await?;
         parse_search_json(&stdout)
+    }
+
+    pub(super) async fn import_playlist(
+        &self,
+        url: &str,
+        id: &str,
+    ) -> Result<YoutubePlaylistImport> {
+        let stdout = self
+            .run(
+                &[
+                    "--yes-playlist",
+                    "--flat-playlist",
+                    "--skip-download",
+                    "--no-ignore-errors",
+                    "--playlist-items",
+                    &format!("1:{}", MAX_TRACKS + 1),
+                    "--print",
+                    PLAYLIST_HEADER,
+                    "--print",
+                    PLAYLIST_ENTRIES,
+                    "--",
+                    url,
+                ],
+                PLAYLIST_TIMEOUT,
+                false,
+            )
+            .await?;
+        parse_playlist(&stdout, id)
     }
 
     pub async fn streams(&self, video_id: &str) -> Result<Vec<AudioStream>> {
@@ -121,17 +165,22 @@ impl YtDlp {
                     url,
                 ],
                 STREAM_TIMEOUT,
+                true,
             )
             .await?;
         parse_format_json(&stdout)
     }
 
-    async fn run(&self, args: &[&str], timeout: Duration) -> Result<String> {
-        let stored = self.cookies.clone();
-        let cookies = tokio::task::spawn_blocking(move || RunCookies::copy(&stored))
-            .await
-            .ok()
-            .flatten();
+    async fn run(&self, args: &[&str], timeout: Duration, use_cookies: bool) -> Result<String> {
+        let cookies = if use_cookies {
+            let stored = self.cookies.clone();
+            tokio::task::spawn_blocking(move || RunCookies::copy(&stored))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let mut command = Command::new(&self.binary);
         command
             .env("TMP", &self.scratch_dir)
@@ -168,7 +217,7 @@ impl YtDlp {
             command.arg("--cookies").arg(cookies.path());
         }
         command.args(args);
-        capture(command, timeout, cookies.is_some()).await
+        capture(command, timeout, use_cookies, cookies.is_some()).await
     }
 }
 
@@ -182,7 +231,12 @@ fn sanitize_query(query: &str) -> String {
         .to_string()
 }
 
-async fn capture(mut command: Command, timeout: Duration, with_cookies: bool) -> Result<String> {
+async fn capture(
+    mut command: Command,
+    timeout: Duration,
+    use_cookies: bool,
+    with_cookies: bool,
+) -> Result<String> {
     command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -261,7 +315,9 @@ async fn capture(mut command: Command, timeout: Duration, with_cookies: bool) ->
     if !status.success() {
         let err = String::from_utf8_lossy(&err_buf);
         if err.contains("Sign in to confirm") && err.contains("not a bot") {
-            anyhow::bail!(if with_cookies {
+            anyhow::bail!(if !use_cookies {
+                "YouTube did not allow this playlist to be read without signing in."
+            } else if with_cookies {
                 "YouTube did not accept the saved cookies. Add fresh ones in Settings."
             } else {
                 "YouTube wants a signed-in check. Add YouTube cookies in Settings."
@@ -394,6 +450,180 @@ struct FlatEntry {
     channel: Option<String>,
     #[serde(default)]
     duration: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct PlaylistHeader {
+    id: String,
+    #[serde(rename = "_type")]
+    kind: String,
+    title: Option<String>,
+    playlist_count: Option<usize>,
+    requested_entries: Option<Vec<usize>>,
+    thumbnail: Option<String>,
+    thumbnails: Option<Vec<PlaylistThumbnail>>,
+}
+
+#[derive(Deserialize)]
+struct PlaylistThumbnail {
+    url: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct PlaylistEntry {
+    #[serde(flatten)]
+    flat: FlatEntry,
+    #[serde(rename = "_type")]
+    kind: Option<String>,
+    ie_key: Option<String>,
+    track: Option<String>,
+    artist: Option<String>,
+    artists: Option<Vec<String>>,
+    creators: Option<Vec<String>>,
+    availability: Option<String>,
+    live_status: Option<String>,
+}
+
+fn parse_playlist(stdout: &str, id: &str) -> Result<YoutubePlaylistImport> {
+    let mut lines = stdout.lines();
+    let (Some(header), Some(entries), None) = (lines.next(), lines.next(), lines.next()) else {
+        anyhow::bail!("YouTube did not return a playlist for this link.");
+    };
+    let header: PlaylistHeader =
+        serde_json::from_str(header).context("yt-dlp playlist metadata")?;
+    if header.kind != "playlist" || header.id != id {
+        anyhow::bail!("YouTube did not return the requested playlist.");
+    }
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(entries).context("yt-dlp playlist entries")?;
+    let count = header
+        .playlist_count
+        .unwrap_or_default()
+        .max(header.requested_entries.as_ref().map_or(0, Vec::len))
+        .max(entries.len());
+    if count > MAX_TRACKS {
+        anyhow::bail!(
+            "This playlist has more than {MAX_TRACKS} entries. Import a smaller playlist."
+        );
+    }
+    if header
+        .requested_entries
+        .as_ref()
+        .is_some_and(|requested| requested.len() != entries.len())
+    {
+        anyhow::bail!("YouTube did not return all the requested playlist entries. Try again.");
+    }
+    let returned = entries.len();
+    let tracks: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            serde_json::from_value::<PlaylistEntry>(entry)
+                .ok()?
+                .into_track()
+        })
+        .collect();
+    if tracks.is_empty() {
+        anyhow::bail!("YouTube did not return any usable videos in this playlist.");
+    }
+    let artwork = header
+        .thumbnails
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|thumb| {
+            let url = youtube_playlist_cover(thumb.url.as_deref()?, Some(id))?;
+            let area = u64::from(thumb.width.unwrap_or_default())
+                * u64::from(thumb.height.unwrap_or_default());
+            Some((area, url))
+        })
+        .max_by_key(|(area, _)| *area)
+        .map(|(_, url)| url)
+        .or_else(|| youtube_playlist_cover(header.thumbnail.as_deref()?, Some(id)));
+    Ok(YoutubePlaylistImport {
+        name: nonempty(header.title.as_deref())
+            .unwrap_or("YouTube playlist")
+            .to_owned(),
+        artwork: artwork.map(Into::into),
+        skipped: returned - tracks.len(),
+        tracks,
+    })
+}
+
+impl PlaylistEntry {
+    fn into_track(self) -> Option<LocalPlaylistTrack> {
+        if self.ie_key.as_deref() != Some("Youtube")
+            || self.kind.as_deref() != Some("url")
+            || matches!(
+                self.availability.as_deref(),
+                Some("private" | "subscriber_only" | "premium_only" | "needs_auth")
+            )
+            || matches!(self.live_status.as_deref(), Some("is_live" | "is_upcoming"))
+        {
+            return None;
+        }
+        let id = self.flat.id.filter(|id| valid_youtube_id(id))?;
+        let video_title = nonempty(self.flat.title.as_deref())?;
+        if ["[Private video]", "[Deleted video]", "[Unavailable video]"]
+            .iter()
+            .any(|title| video_title.eq_ignore_ascii_case(title))
+        {
+            return None;
+        }
+        let uploader = nonempty(self.flat.uploader.as_deref())
+            .or_else(|| nonempty(self.flat.channel.as_deref()));
+        let artist = nonempty(self.artist.as_deref())
+            .or_else(|| first_nonempty(self.artists.as_deref()))
+            .or_else(|| first_nonempty(self.creators.as_deref()))
+            .or_else(|| {
+                uploader
+                    .and_then(|name| nonempty(Some(name.strip_suffix(" - Topic").unwrap_or(name))))
+            });
+        let title = nonempty(self.track.as_deref()).unwrap_or_else(|| {
+            video_title
+                .split_once(" - ")
+                .filter(|(prefix, _)| {
+                    artist.is_some_and(|artist| {
+                        prefix.eq_ignore_ascii_case(artist)
+                            || [", ", " & "].into_iter().any(|separator| {
+                                prefix
+                                    .split_once(separator)
+                                    .is_some_and(|(first, _)| first.eq_ignore_ascii_case(artist))
+                            })
+                    })
+                })
+                .and_then(|(_, title)| nonempty(Some(title)))
+                .unwrap_or(video_title)
+        });
+        let duration_ms = self
+            .flat
+            .duration
+            .map(|seconds| seconds * 1000.0)
+            .filter(|ms| (1.0..=f64::from(u32::MAX)).contains(ms))
+            .map(|ms| ms as u32);
+        Some(LocalPlaylistTrack {
+            title: title.to_owned(),
+            artist: artist.map(str::to_owned),
+            spotify_id: None,
+            duration_ms,
+            selected: Some(Candidate {
+                id,
+                title: video_title.to_owned(),
+                uploader: uploader.or(artist).unwrap_or_default().to_owned(),
+                duration_ms,
+            }),
+            selected_direct: true,
+            played_cover: None,
+        })
+    }
+}
+
+fn nonempty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn first_nonempty(values: Option<&[String]>) -> Option<&str> {
+    values?.iter().find_map(|value| nonempty(Some(value)))
 }
 
 #[derive(Debug, Deserialize)]

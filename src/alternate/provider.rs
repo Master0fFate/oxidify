@@ -19,7 +19,9 @@ use super::matching::{Candidate, TrackQuery, rank_candidates};
 use super::native_youtube::NativeYoutube;
 use super::piped::PipedClient;
 use super::streams::{AudioStream, select_audio_stream};
-use super::ytdlp::YtDlp;
+use super::ytdlp::{YoutubePlaylistImport, YtDlp};
+use crate::paths::AppDirs;
+use crate::settings::ProxySetting;
 
 const NATIVE_SEARCH_TIMEOUT: Duration = Duration::from_secs(9);
 const PIPED_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,6 +131,53 @@ impl MatchStore {
     }
 }
 
+pub(crate) async fn import_youtube_playlist(
+    config: &AlternateConfig,
+    dirs: &AppDirs,
+    proxy: &ProxySetting,
+    id: &str,
+    music: bool,
+) -> Result<YoutubePlaylistImport, String> {
+    let url = crate::playlist_links::youtube_url(id, music)
+        .ok_or_else(|| "Paste a YouTube or YouTube Music playlist link.".to_owned())?;
+    if let Some(path) = &config.ytdlp_path {
+        super::validate_ytdlp_path(path)?;
+    }
+    let configured = config.ytdlp_path.clone();
+    let bin = dirs.bin_dir();
+    let cookie_path = dirs.youtube_cookies_file();
+    let proxy = proxy.clone();
+    let adapter = tokio::task::spawn_blocking(move || {
+        configured_ytdlp(configured.as_deref(), &bin).map(|resolved| {
+            let scratch = bin.join("ytdlp-playlist-tmp");
+            let _ = std::fs::create_dir_all(&scratch);
+            YtDlp::new(
+                resolved.path,
+                bin.join("ytdlp-cache"),
+                scratch,
+                cookie_path,
+                &proxy,
+            )
+        })
+    })
+    .await
+    .map_err(|_| "Couldn't prepare yt-dlp for playlist import.".to_owned())?
+    .ok_or_else(|| "YouTube playlist import needs yt-dlp. Set its path in Settings.".to_owned())?;
+    adapter
+        .import_playlist(&url, id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn configured_ytdlp(configured: Option<&str>, bin: &Path) -> Option<bundle::ResolvedYtDlp> {
+    if !bundle::has_bundled_ytdlp() && !bundle::user_ytdlp_present(configured) {
+        return None;
+    }
+    let resolved = bundle::resolve(configured, bin)?;
+    bundle::log_choice(&resolved);
+    Some(resolved)
+}
+
 impl Resolver {
     pub fn from_config(
         config: &AlternateConfig,
@@ -145,30 +194,20 @@ impl Resolver {
             .map(|base| PipedClient::new(base, http.clone()))
             .transpose()
             .map_err(|error| error.to_string())?;
-        let want_ytdlp =
-            bundle::has_bundled_ytdlp() || bundle::user_ytdlp_present(config.ytdlp_path.as_deref());
-        let ytdlp = if want_ytdlp {
-            match bundle::resolve(config.ytdlp_path.as_deref(), ytdlp_dir) {
-                Some(resolved) => {
-                    bundle::log_choice(&resolved);
-                    let cookies = dirs.youtube_cookies_file();
-                    cookies::sweep_scratch(&cookies);
-                    let scratch = ytdlp_dir.join("ytdlp-tmp");
-                    let _ = std::fs::remove_dir_all(&scratch);
-                    let _ = std::fs::create_dir_all(&scratch);
-                    Some(YtDlp::new(
-                        resolved.path,
-                        ytdlp_dir.join("ytdlp-cache"),
-                        scratch,
-                        cookies,
-                        &proxy,
-                    ))
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
+        let ytdlp = configured_ytdlp(config.ytdlp_path.as_deref(), ytdlp_dir).map(|resolved| {
+            let cookies = dirs.youtube_cookies_file();
+            cookies::sweep_scratch(&cookies);
+            let scratch = ytdlp_dir.join("ytdlp-tmp");
+            let _ = std::fs::remove_dir_all(&scratch);
+            let _ = std::fs::create_dir_all(&scratch);
+            YtDlp::new(
+                resolved.path,
+                ytdlp_dir.join("ytdlp-cache"),
+                scratch,
+                cookies,
+                &proxy,
+            )
+        });
         Ok(Self::assemble(
             native,
             piped,

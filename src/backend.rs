@@ -125,6 +125,7 @@ pub enum ApiRequest {
     ImportSpotifyPlaylist {
         id: String,
         request: u64,
+        by_link: bool,
     },
     /// A slice of a playlist read only for who added its songs; the rows
     /// on screen stay untouched.
@@ -347,7 +348,7 @@ pub enum ApiResponse {
     SpotifyPlaylistImport {
         id: String,
         request: u64,
-        result: ApiResult<Vec<Track>>,
+        result: ApiResult<crate::web_player::ImportedPlaylist>,
     },
     PlaylistSample {
         id: String,
@@ -513,6 +514,7 @@ pub enum Command {
     SpotifyWebPlaylist {
         id: String,
         request: u64,
+        by_link: bool,
     },
     /// Drop any search still on its way: the field was cleared.
     CancelSearch,
@@ -644,6 +646,11 @@ pub enum Command {
     UserNames(Vec<String>),
     ImportYoutubeCookies(std::path::PathBuf),
     RemoveYoutubeCookies,
+    ImportYouTubePlaylist {
+        request: u64,
+        id: String,
+        music: bool,
+    },
     CheckLocalPlaylistRecording {
         request: u64,
         id: String,
@@ -672,6 +679,11 @@ pub enum Event {
         id: String,
         request: u64,
         result: Result<crate::web_player::ImportedPlaylist, String>,
+    },
+    YouTubePlaylistImport {
+        request: u64,
+        id: String,
+        result: Result<alternate::YoutubePlaylistImport, String>,
     },
     Playback(LocalPlayback),
     /// Receivers seen on the local network that Spotify has not listed.
@@ -920,6 +932,7 @@ impl EventSender {
                 | Event::SpotifyWebSession(_)
                 | Event::SpotifyWebLibrary { .. }
                 | Event::SpotifyWebPlaylistImport { .. }
+                | Event::YouTubePlaylistImport { .. }
         );
         let scoped_catalog = self.grant.is_some()
             && matches!(
@@ -993,7 +1006,22 @@ pub struct Backend {
 
 impl Backend {
     fn http_client(proxy: &ProxySetting) -> reqwest::Result<reqwest::Client> {
-        Self::http_builder(proxy)?.build()
+        Self::http_builder(proxy)?
+            .redirect(Self::http_redirects())
+            .build()
+    }
+
+    fn http_redirects() -> reqwest::redirect::Policy {
+        let normal = reqwest::redirect::Policy::default();
+        reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().first().is_some_and(|url| {
+                crate::images::youtube_playlist_cover(url.as_str(), None).is_some()
+            }) {
+                attempt.stop()
+            } else {
+                normal.redirect(attempt)
+            }
+        })
     }
 
     fn http_builder(proxy: &ProxySetting) -> reqwest::Result<reqwest::ClientBuilder> {
@@ -1046,6 +1074,7 @@ impl Backend {
                 reqwest::Client::builder()
                     .user_agent(concat!("oxidify/", env!("CARGO_PKG_VERSION")))
                     .timeout(Duration::from_secs(30))
+                    .redirect(Self::http_redirects())
                     .build()
                     .expect("unable to build the HTTP client")
             }
@@ -1520,6 +1549,7 @@ impl Worker {
                         | Command::RemoveYoutubeCookies
                         | Command::FindLocalPlaylistMatches { .. }
                         | Command::CheckLocalPlaylistRecording { .. }
+                        | Command::ImportYouTubePlaylist { .. }
                         | Command::SpotifyWebSignIn
                         | Command::SpotifyWebCancelSignIn
                         | Command::SpotifyWebSignOut
@@ -1631,9 +1661,11 @@ impl Worker {
                     }
                 }
                 Command::SpotifyWebLibrary => self.spotify_web_library(),
-                Command::SpotifyWebPlaylist { id, request } => {
-                    self.spotify_web_playlist(id, request)
-                }
+                Command::SpotifyWebPlaylist {
+                    id,
+                    request,
+                    by_link,
+                } => self.spotify_web_playlist(id, request, by_link),
                 Command::SpotifyWebFailed {
                     attempt,
                     error,
@@ -1844,6 +1876,24 @@ impl Worker {
                 Command::ClearHistory { revision } => self.clear_history(account, epoch, revision),
                 Command::ImportYoutubeCookies(path) => self.change_youtube_cookies(Some(path)),
                 Command::RemoveYoutubeCookies => self.change_youtube_cookies(None),
+                Command::ImportYouTubePlaylist { request, id, music } => {
+                    let config = self.alternate_config.clone();
+                    let dirs = self.dirs.clone();
+                    let proxy = self.proxy.clone();
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    tokio::spawn(async move {
+                        let result =
+                            alternate::import_youtube_playlist(&config, &dirs, &proxy, &id, music)
+                                .await;
+                        let _ = events.send(Event::YouTubePlaylistImport {
+                            request,
+                            id,
+                            result,
+                        });
+                        waker.wake();
+                    });
+                }
                 Command::CheckLocalPlaylistRecording { request, id } => {
                     let http = self.http.clone();
                     let events = self.events.clone();
@@ -2411,7 +2461,7 @@ impl Worker {
         });
     }
 
-    fn spotify_web_playlist(&self, id: String, request: u64) {
+    fn spotify_web_playlist(&self, id: String, request: u64, by_link: bool) {
         let Some(session) = self.web_session.clone() else {
             self.emit(Event::SpotifyWebPlaylistImport {
                 id,
@@ -2430,7 +2480,11 @@ impl Worker {
         let commands = self.commands.clone();
         let generation = self.web_event_generation.load(Ordering::SeqCst);
         tokio::spawn(async move {
-            let result = session.playlist(&id, max_tracks).await;
+            let result = if by_link {
+                session.playlist_by_id(&id, max_tracks).await
+            } else {
+                session.playlist(&id, max_tracks).await
+            };
             if matches!(result, Err(crate::web_player::Error::SignedOut)) {
                 let _ = commands.send(Command::SpotifyWebExpired {
                     generation,
@@ -3952,15 +4006,30 @@ async fn handle(
             offset,
             generation,
         },
-        ApiRequest::ImportSpotifyPlaylist { id, request } => ApiResponse::SpotifyPlaylistImport {
-            result: routed!(playlist_import_tracks(
-                &id,
-                PLAYLIST_PAGE_SIZE,
-                crate::local_playlists::MAX_TRACKS
-            )),
+        ApiRequest::ImportSpotifyPlaylist {
             id,
             request,
-        },
+            by_link,
+        } => {
+            let max_tracks = crate::local_playlists::MAX_TRACKS;
+            let result = if by_link {
+                routed!(playlist_import_by_id(&id, PLAYLIST_PAGE_SIZE, max_tracks))
+            } else {
+                routed!(playlist_import_tracks(&id, PLAYLIST_PAGE_SIZE, max_tracks)).map(|tracks| {
+                    crate::web_player::ImportedPlaylist {
+                        name: String::new(),
+                        tracks,
+                        skipped: 0,
+                        cover_url: None,
+                    }
+                })
+            };
+            ApiResponse::SpotifyPlaylistImport {
+                result,
+                id,
+                request,
+            }
+        }
         ApiRequest::PlaylistSample {
             id,
             offset,

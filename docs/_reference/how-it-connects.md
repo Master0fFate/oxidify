@@ -56,15 +56,36 @@ copy stores the name, tracks, and source playlist and account IDs in
 `settings.json`, along with the cover URL when Spotify provides one.
 If the web-player library interface is unavailable or returns an empty list, Oxidify also tries Spotify's Web API using the web access token. Unavailable library entries are skipped and logged; incomplete library pages fail rather than appearing as a complete list. For unversioned libraries and Liked Songs, Oxidify reads pages again and compares their ordered identities; entries without a usable identity can limit library order verification. The library listing is read-only, and a selected playlist is checked separately before it is saved. Playlist imports check revisions or snapshots across pages. These checks detect some changes during import, not every possible concurrent change. Incomplete or inconsistent pages, and missing or malformed song rows, fail instead of replacing a saved copy. The web import keeps valid track metadata even if Spotify marks a track unplayable or restricted; these flags do not determine whether alternate local audio can find a recording. Known podcasts and local files are skipped. Signing out of web import
 also discards responses still on their way from that session.
+A Spotify playlist link pasted in Your Library is read by canonical ID, without
+requiring the playlist to appear in the account’s library listing. It uses the
+active Spotify web import session, or the normal Web API gateway if no web
+import session is active. The chosen session reads playlist metadata, artwork
+URLs, and ordered tracks; requests are not retried through another grant.
+Spotify has no anonymous playlist-items route in Oxidify. Development Mode
+limits item access to playlists owned by or shared for collaboration with the
+connected account, even when it exposes a public playlist’s metadata.
 Spotify cover URLs can expire; a custom cover does not depend on them.
 **Refresh from Spotify** uses those IDs to update the copy when connected
 through the same account’s Spotify developer app or web import session. Both routes use the cover in the
-current library listing, if available, and retain the saved cover when it is not. Web import accepts cover URLs only from HTTPS subdomains of `scdn.co`, `spotifycdn.com`, or `spotifycdn.net`. Artwork requests carry no Spotify credentials. Spotify grants stay in
+current library listing or direct playlist metadata for link imports, if available,
+and retain the saved cover when it is not. Web import accepts cover URLs only from HTTPS subdomains of `scdn.co`, `spotifycdn.com`, or `spotifycdn.net`. Artwork requests carry no Spotify credentials. Spotify grants stay in
 the credentials directory. Pasting a track list or an export reads the
 clipboard locally and stores no Spotify account ID. Track links can trigger
 metadata requests after the list is saved. **Settings → About → Back to
 onboarding** reopens these options without signing out. A Spotify export
 file is read locally; Oxidify makes no Spotify request for it.
+
+YouTube and YouTube Music playlist links are canonicalized before Oxidify
+passes them to its yt-dlp adapter. The subprocess uses the configured proxy
+and requests flat playlist metadata only: it does not download media, open
+individual videos, use YouTube cookies, or receive any Spotify credentials.
+Private, deleted, or otherwise unavailable entries are skipped when identified
+in that metadata. Oxidify saves the returned IDs as exact recordings and
+makes no matching or replacement pass. For lyrics it uses the title, artist
+or uploader, and duration when available, through the existing LRCLIB path.
+Playlist-level artwork from approved YouTube thumbnail hosts is fetched
+without credentials and cached as artwork. A per-video thumbnail is not stored
+as imported playlist artwork, and a user-selected custom cover takes precedence.
 
 **Find matches** searches YouTube with song titles, artists, and durations
 when known; after a Spotify import it starts on its own. Searches run three

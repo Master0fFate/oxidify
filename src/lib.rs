@@ -28,6 +28,7 @@ pub mod model;
 pub mod motion;
 pub mod paths;
 pub mod player;
+mod playlist_links;
 pub mod resample;
 pub mod settings;
 pub mod single_instance;

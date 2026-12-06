@@ -976,6 +976,12 @@ pub enum Action {
         name: String,
         text: String,
     },
+    ImportPlaylistLinks {
+        request: u64,
+        text: String,
+        youtube_only: bool,
+    },
+    StopPlaylistLinkImport(u64),
     OpenLocalPlaylist(u64),
     ShowSignIn,
     OpenOnboarding,

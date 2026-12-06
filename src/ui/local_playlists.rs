@@ -10,9 +10,10 @@ use crate::app::App;
 use crate::backend::WebSession;
 use crate::local_playlists::{
     LIKED_SONGS_ID, LibraryTrackList, LocalPlaylist, LocalPlaylistTrack, MAX_SPOTIFY_EXPORT_BYTES,
-    validate_library_track_list, youtube_music_url,
+    youtube_music_url,
 };
-use crate::model::{Action, Loadable};
+use crate::model::{Action, Loadable, next_view_revision};
+use crate::playlist_links::{self, PlaylistPaste};
 use crate::theme::{self, Icon, Palette};
 
 use super::{collection, widgets};
@@ -23,7 +24,9 @@ struct Draft {
     tracks: String,
     track_count: usize,
     library_import: bool,
-    library_validation: Option<Result<LibraryTrackList, String>>,
+    youtube_only: bool,
+    library_validation: Option<Result<PlaylistPaste, String>>,
+    link_request: Option<u64>,
     replace: Option<u64>,
     append: Option<u64>,
     submitted: bool,
@@ -187,6 +190,17 @@ pub(super) fn open_library_paste(ctx: &egui::Context) {
         ctx,
         Screen::Paste(Draft {
             library_import: true,
+            ..Draft::default()
+        }),
+    );
+}
+
+pub(super) fn open_youtube_import(ctx: &egui::Context) {
+    open_screen(
+        ctx,
+        Screen::Paste(Draft {
+            library_import: true,
+            youtube_only: true,
             ..Draft::default()
         }),
     );
@@ -563,11 +577,16 @@ fn detail_track_index(playlist: &LocalPlaylist, uri: &str) -> Option<usize> {
             .iter()
             .position(|track| track.spotify_id.as_deref() == Some(id));
     }
-    let (id, index) = uri.strip_prefix("oxidify:local:")?.split_once(':')?;
-    if id.parse::<u64>().ok()? != playlist.id {
-        return None;
-    }
-    index.parse().ok()
+    let (index, video) = playlist.local_row(uri)?;
+    video
+        .is_none_or(|id| {
+            playlist
+                .tracks
+                .get(index)
+                .and_then(LocalPlaylistTrack::recording)
+                .is_some_and(|candidate| candidate.id == id)
+        })
+        .then_some(index)
 }
 
 fn paste_into(ctx: &egui::Context, playlist: &LocalPlaylist, replace: bool) {
@@ -1135,13 +1154,28 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let changed = panel
         .revision
         .is_some_and(|revision| revision != app.local_playlist_revision);
-    let imported = changed
-        && match &panel.screen {
-            Screen::Paste(draft) => draft.submitted && draft.append.is_none(),
-            Screen::Export(draft) => draft.submitted,
-            Screen::Spotify => true,
-            _ => false,
-        };
+    let link_request = match &panel.screen {
+        Screen::Paste(draft) => draft.link_request,
+        _ => None,
+    };
+    let links_importing = link_request.is_some_and(|request| app.playlist_links_importing(request));
+    let link_result = link_request.and_then(|request| {
+        app.last_playlist_link_import
+            .as_ref()
+            .filter(|(completed, _)| *completed == request)
+            .map(|(_, result)| result.clone())
+    });
+    let imported = if link_request.is_some() {
+        link_result.as_ref().is_some_and(Result::is_ok)
+    } else {
+        changed
+            && match &panel.screen {
+                Screen::Paste(draft) => draft.submitted && draft.append.is_none(),
+                Screen::Export(draft) => draft.submitted,
+                Screen::Spotify => true,
+                _ => false,
+            }
+    };
     let appended = panel.from_detail
         && matches!(&panel.screen, Screen::Paste(draft) if draft.submitted && draft.append.is_some())
         && app.local_playlist_error.is_none();
@@ -1207,6 +1241,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 Screen::Saved => ("Local playlists", "saved"),
                 Screen::Paste(draft) if draft.replace.is_some() => ("Replace tracks", "replace"),
                 Screen::Paste(draft) if draft.append.is_some() => ("Add tracks", "append"),
+                Screen::Paste(draft) if draft.youtube_only => ("Import from YouTube", "youtube"),
+                Screen::Paste(draft) if draft.library_import => {
+                    ("Paste tracks or playlist links", "paste")
+                }
                 Screen::Paste(_) => ("Paste tracks", "paste"),
                 Screen::Matches(_) if has_recording => ("Saved recording", "recording"),
                 Screen::Matches(_) if panel.review.is_some() => ("Choose a recording", "recording"),
@@ -1215,7 +1253,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 Screen::Export(_) => ("Import Spotify data export", "export"),
             };
             theme::text(ui, title, theme::bold(23.0), palette.text);
-            if matches!(&panel.screen, Screen::Paste(draft) if draft.submitted)
+            if links_importing {
+                secondary(ui, &palette, "Reading playlists…");
+            } else if let Some(Err(message)) = &link_result {
+                wrapped(ui, message, theme::regular(14.0), palette.danger);
+            } else if link_request.is_none()
+                && matches!(&panel.screen, Screen::Paste(draft) if draft.submitted)
                 && let Some(message) = &app.local_playlist_error
             {
                 wrapped(ui, message, theme::regular(14.0), palette.danger);
@@ -1246,7 +1289,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                         })
                         .map(|playlist| playlist.name.clone());
                     scroll.show(ui, |ui| {
-                        import_form(ui, &palette, draft, appending_to.as_deref())
+                        ui.add_enabled_ui(!links_importing, |ui| {
+                            import_form(ui, &palette, draft, appending_to.as_deref());
+                        });
                     });
                 }
                 Screen::Export(draft) => {
@@ -1273,7 +1318,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 if let Screen::Paste(draft) = &mut panel.screen
                     && draft.library_import
                 {
-                    library_import_button(ui, &palette, draft, &mut app.actions);
+                    library_import_button(ui, &palette, draft, &mut app.actions, links_importing);
                 } else if let Screen::Paste(draft) = &mut panel.screen {
                     let enabled = draft.track_count > 0;
                     let label = if draft.replace.is_some() {
@@ -1319,24 +1364,32 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 }
                 #[cfg(feature = "demo")]
-                if !panel.from_detail
+                if !links_importing
+                    && !panel.from_detail
                     && !matches!(panel.screen, Screen::Saved)
                     && theme::pill_button(ui, &palette, "Back", false).clicked()
                 {
                     panel.screen = Screen::Saved;
                 }
-                theme::pill_button(
-                    ui,
-                    &palette,
-                    if panel.direct_review { "Done" } else { "Close" },
-                    false,
-                )
-                .clicked()
+                if let Some(request) = link_request.filter(|_| links_importing) {
+                    if theme::pill_button(ui, &palette, "Stop import", false).clicked() {
+                        app.actions.push(Action::StopPlaylistLinkImport(request));
+                    }
+                    false
+                } else {
+                    theme::pill_button(
+                        ui,
+                        &palette,
+                        if panel.direct_review { "Done" } else { "Close" },
+                        false,
+                    )
+                    .clicked()
+                }
             })
             .inner
         });
 
-    let close = modal.inner || modal.should_close();
+    let close = !links_importing && (modal.inner || modal.should_close());
     if close && let Some(request) = panel.recording_request.take() {
         app.actions
             .push(Action::CancelLocalPlaylistRecording(request));
@@ -1569,11 +1622,15 @@ fn import_form(
         None if draft.replace.is_some() => {
             "Paste the complete track list to replace this playlist.".to_owned()
         }
+        None if draft.youtube_only => "Paste public or unlisted YouTube or YouTube Music playlist links, one per line.".to_owned(),
+        None if draft.library_import => "Paste a track list, or paste playlist links one per line to import each as a separate playlist.".to_owned(),
         None => "Leave the name blank to save copied Spotify links as Spotify playlist.".to_owned(),
     };
     secondary(ui, palette, intro);
     ui.add_space(6.0);
-    let name_changed = appending_to.is_none().then(|| {
+    let importing_links = draft.youtube_only
+        || matches!(&draft.library_validation, Some(Ok(PlaylistPaste::Links(_))));
+    let name_changed = (appending_to.is_none() && !importing_links).then(|| {
         let name_label = theme::text(ui, "Playlist name", theme::semibold(14.0), palette.text);
         ui.add(
             egui::TextEdit::singleline(&mut draft.name)
@@ -1587,12 +1644,25 @@ fn import_form(
         .labelled_by(name_label.id)
         .changed()
     }) == Some(true);
-    let tracks_label = theme::text(ui, "Tracks", theme::semibold(14.0), palette.text);
-    secondary(
+    let tracks_label = theme::text(
         ui,
-        palette,
-        "Paste all the copied song links at once to save them as one playlist.",
+        if draft.youtube_only {
+            "Playlist links"
+        } else if draft.library_import {
+            "Tracks or playlist links"
+        } else {
+            "Tracks"
+        },
+        theme::semibold(14.0),
+        palette.text,
     );
+    if !draft.library_import {
+        secondary(
+            ui,
+            palette,
+            "Paste all the copied song links at once to save them as one playlist.",
+        );
+    }
     let tracks = egui::ScrollArea::vertical()
         .id_salt("clipboard-track-list")
         .max_height(136.0)
@@ -1605,24 +1675,48 @@ fn import_form(
                     .font(theme::regular(14.0))
                     .margin(Margin::symmetric(10, 8))
                     .background_color(palette.surface)
-                    .hint_text("Spotify track links or Artist - Title, one per line"),
+                    .hint_text(if draft.youtube_only {
+                        "https://music.youtube.com/playlist?list=…"
+                    } else if draft.library_import {
+                        "Spotify links, YouTube playlist links, or Artist - Title"
+                    } else {
+                        "Spotify track links or Artist - Title, one per line"
+                    }),
             )
             .labelled_by(tracks_label.id)
         })
         .inner;
     if tracks.changed() {
         if draft.library_import {
-            draft.library_validation = Some(validate_library_track_list(&draft.tracks));
+            draft.library_validation =
+                Some(playlist_links::validate(&draft.tracks, draft.youtube_only));
         } else {
             draft.track_count = crate::local_playlists::clipboard_track_count(&draft.tracks);
         }
     }
     if name_changed || tracks.changed() {
         draft.submitted = false;
+        draft.link_request = None;
     }
     if draft.library_import {
-        if let Some(validation) = &draft.library_validation {
-            library_import_status(ui, palette, validation, &draft.name);
+        match &draft.library_validation {
+            Some(Ok(PlaylistPaste::Tracks(list))) => {
+                library_import_status(ui, palette, list, &draft.name)
+            }
+            Some(Ok(PlaylistPaste::Links(links))) if !links.is_empty() => {
+                secondary(
+                    ui,
+                    palette,
+                    format!(
+                        "{} playlist links · names come from the source",
+                        links.len()
+                    ),
+                );
+            }
+            Some(Err(error)) => {
+                wrapped(ui, error, theme::regular(14.0), palette.danger);
+            }
+            _ => {}
         }
     } else if draft.track_count > 0 {
         secondary(
@@ -1640,17 +1734,12 @@ fn import_form(
 fn library_import_status(
     ui: &mut egui::Ui,
     palette: &Palette,
-    validation: &Result<LibraryTrackList, String>,
+    list: &LibraryTrackList,
     name: &str,
 ) {
-    let list = match validation {
-        Ok(list) if list.valid_count + list.invalid_count == 0 => return,
-        Ok(list) => list,
-        Err(error) => {
-            wrapped(ui, error, theme::regular(14.0), palette.danger);
-            return;
-        }
-    };
+    if list.valid_count + list.invalid_count == 0 {
+        return;
+    }
     secondary(
         ui,
         palette,
@@ -1685,11 +1774,33 @@ fn library_import_button(
     palette: &Palette,
     draft: &mut Draft,
     actions: &mut Vec<Action>,
+    importing: bool,
 ) {
-    let list = draft
-        .library_validation
-        .as_ref()
-        .and_then(|validation| validation.as_ref().ok());
+    if draft.youtube_only || matches!(&draft.library_validation, Some(Ok(PlaylistPaste::Links(_))))
+    {
+        let label = "Import playlists";
+        let enabled = !importing
+            && matches!(&draft.library_validation, Some(Ok(PlaylistPaste::Links(links))) if !links.is_empty());
+        let response = ui
+            .add_enabled_ui(enabled, |ui| theme::pill_button(ui, palette, label, true))
+            .inner;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if response.clicked() {
+            let request = next_view_revision();
+            draft.submitted = true;
+            draft.link_request = Some(request);
+            actions.push(Action::ImportPlaylistLinks {
+                request,
+                text: draft.tracks.clone(),
+                youtube_only: draft.youtube_only,
+            });
+        }
+        return;
+    }
+    let list = match &draft.library_validation {
+        Some(Ok(PlaylistPaste::Tracks(list))) => Some(list),
+        _ => None,
+    };
     let name = draft.name.trim();
     let mixed = list.is_some_and(|list| list.valid_count > 0 && list.invalid_count > 0);
     let label = if mixed {

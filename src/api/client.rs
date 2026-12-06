@@ -46,6 +46,8 @@ pub enum ApiError {
     Network(String),
     #[error("unexpected response from Spotify: {0}")]
     Decode(String),
+    #[error("This is not a valid Spotify playlist ID.")]
+    InvalidPlaylistId,
     #[error("This playlist has more than {max} songs. Choose a smaller playlist.")]
     PlaylistImportTooLarge { max: usize },
     #[error("Spotify access changed while loading this playlist. Try importing it again.")]
@@ -957,17 +959,18 @@ impl ApiClient {
         offset: u32,
         limit: u32,
     ) -> Result<Page<PlaylistItem>> {
-        self.playlist_items_page(id, offset, limit).await
+        self.playlist_items_page(&format!("/playlists/{id}/items"), offset, limit)
+            .await
     }
 
     async fn playlist_items_page<T: DeserializeOwned>(
         &self,
-        id: &str,
+        path: &str,
         offset: u32,
         limit: u32,
     ) -> Result<T> {
         self.get(
-            &format!("/playlists/{id}/items"),
+            path,
             &[
                 ("limit", limit.to_string()),
                 ("offset", offset.to_string()),
@@ -983,11 +986,99 @@ impl ApiClient {
         page_size: u32,
         max_tracks: usize,
     ) -> Result<Vec<Track>> {
+        self.playlist_import_rows(
+            &format!("/playlists/{id}/items"),
+            page_size,
+            max_tracks,
+            None,
+        )
+        .await
+        .map(|(tracks, _)| tracks)
+    }
+
+    pub async fn playlist_import_by_id(
+        &self,
+        id: &str,
+        page_size: u32,
+        max_tracks: usize,
+    ) -> Result<ImportedPlaylist> {
+        if !crate::local_playlists::valid_spotify_id(id) {
+            return Err(ApiError::InvalidPlaylistId);
+        }
+        let before = self.playlist_import_metadata(id).await?;
+        let contents = before.contents().ok_or_else(|| {
+            if self.source == ApiSource::Personal {
+                ApiError::Status {
+                    status: 403,
+                    message: "Spotify only lets personal apps read tracks in playlists you own or collaborate on.".into(),
+                }
+            } else {
+                ApiError::Decode("Spotify did not return this playlist's track count.".into())
+            }
+        })?;
+        let (endpoint, total) = contents;
+        if total as usize > max_tracks {
+            return Err(ApiError::PlaylistImportTooLarge { max: max_tracks });
+        }
+        let (tracks, skipped) = self
+            .playlist_import_rows(
+                &format!("/playlists/{id}/{endpoint}"),
+                page_size,
+                max_tracks,
+                Some(total),
+            )
+            .await?;
+        let after = self.playlist_import_metadata(id).await?;
+        if after.snapshot_id != before.snapshot_id
+            || after.name != before.name
+            || after.contents() != Some(contents)
+        {
+            return Err(ApiError::Decode(
+                "the playlist changed while loading. Try again.".into(),
+            ));
+        }
+        let cover_url = spotify_playlist_cover_from_api(&after.images);
+        Ok(ImportedPlaylist {
+            name: after.name,
+            tracks,
+            skipped,
+            cover_url,
+        })
+    }
+
+    async fn playlist_import_metadata(&self, id: &str) -> Result<PlaylistImportMetadata> {
+        let metadata: PlaylistImportMetadata = self
+            .get(
+                &format!("/playlists/{id}"),
+                &[(
+                    "fields",
+                    "id,name,snapshot_id,images,items.total,tracks.total".into(),
+                )],
+            )
+            .await?;
+        if metadata.id != id
+            || metadata.name.trim().is_empty()
+            || metadata.snapshot_id.trim().is_empty()
+        {
+            return Err(ApiError::Decode("invalid playlist metadata".into()));
+        }
+        Ok(metadata)
+    }
+
+    async fn playlist_import_rows(
+        &self,
+        path: &str,
+        page_size: u32,
+        max_tracks: usize,
+        expected_total: Option<u32>,
+    ) -> Result<(Vec<Track>, usize)> {
+        let strict = expected_total.is_some();
         let mut offset = 0;
         let mut tracks = Vec::new();
-        let mut total = None;
+        let mut total = expected_total;
         loop {
-            let page: PlaylistImportPage = self.playlist_items_page(id, offset, page_size).await?;
+            let page: PlaylistImportPage =
+                self.playlist_items_page(path, offset, page_size).await?;
             if total.is_some_and(|total| total != page.total) {
                 return Err(ApiError::Decode(
                     "the playlist changed while loading. Try again.".into(),
@@ -999,6 +1090,7 @@ impl ApiClient {
             let has_more = page.next.is_some();
             if page.offset != offset
                 || page.limit == 0
+                || (strict && page.limit > page_size)
                 || count != remaining.min(page.limit)
                 || has_more != (count < remaining)
             {
@@ -1006,20 +1098,32 @@ impl ApiClient {
                     "the playlist could not be loaded completely. Try again.".into(),
                 ));
             }
-            for item in page.items.into_iter().flatten() {
-                if let Some(PlayableItem::Track(track)) = item.item.or(item.track)
-                    && !item.is_local
-                    && !track.is_local
-                    && !track.name.trim().is_empty()
-                {
-                    if tracks.len() == max_tracks {
-                        return Err(ApiError::PlaylistImportTooLarge { max: max_tracks });
-                    }
-                    tracks.push(track);
+            for row in page.items {
+                let playable = match row {
+                    Some(row) if row.is_local => continue,
+                    Some(row) => row.item.or(row.track),
+                    None => None,
+                };
+                let track = match playable {
+                    Some(PlayableItem::Track(track)) if !track.is_local => track,
+                    Some(_) => continue,
+                    None if strict => return Err(invalid_playlist_import_row()),
+                    None => continue,
+                };
+                if strict && !valid_playlist_import_track(&track) {
+                    return Err(invalid_playlist_import_row());
                 }
+                if track.name.trim().is_empty() {
+                    continue;
+                }
+                if tracks.len() == max_tracks {
+                    return Err(ApiError::PlaylistImportTooLarge { max: max_tracks });
+                }
+                tracks.push(track);
             }
             if !has_more {
-                return Ok(tracks);
+                let skipped = page.total as usize - tracks.len();
+                return Ok((tracks, skipped));
             }
             offset += count;
         }
@@ -1463,6 +1567,50 @@ impl ApiClient {
         let recommendations: Recommendations = self.get("/recommendations", &query).await?;
         Ok(recommendations.tracks)
     }
+}
+
+fn valid_playlist_import_track(track: &Track) -> bool {
+    !track.name.trim().is_empty()
+        && track.id.as_deref().is_some_and(|id| {
+            crate::local_playlists::valid_spotify_id(id)
+                && track.uri.strip_prefix("spotify:track:") == Some(id)
+        })
+        && !track.artists.is_empty()
+        && track
+            .artists
+            .iter()
+            .all(|artist| !artist.name.trim().is_empty())
+}
+
+fn invalid_playlist_import_row() -> ApiError {
+    ApiError::Decode(
+        "the playlist contains an unavailable or incomplete song. Nothing was imported.".into(),
+    )
+}
+
+#[derive(Deserialize)]
+struct PlaylistImportMetadata {
+    id: String,
+    name: String,
+    snapshot_id: String,
+    #[serde(default)]
+    images: Value,
+    items: Option<PlaylistImportTotal>,
+    tracks: Option<PlaylistImportTotal>,
+}
+
+impl PlaylistImportMetadata {
+    fn contents(&self) -> Option<(&'static str, u32)> {
+        self.items
+            .as_ref()
+            .map(|items| ("items", items.total))
+            .or_else(|| self.tracks.as_ref().map(|tracks| ("tracks", tracks.total)))
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaylistImportTotal {
+    total: u32,
 }
 
 #[derive(Deserialize)]

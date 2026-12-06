@@ -1,7 +1,9 @@
 pub mod sign_in;
 
+pub use crate::api::models::ImportedPlaylist;
 use crate::api::models::{
     Album, ArtistRef, ExternalUrls, Image, Owner, Playlist, Track, TrackCount,
+    pick_spotify_playlist_cover, spotify_playlist_cover_from_api,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -37,12 +39,6 @@ const PAGE: usize = 50;
 const MAX_ROWS: usize = 20_000;
 const MAX_UNVERSIONED_PAGES: usize = 128;
 const UNVERSIONED_READ_TIMEOUT: Duration = Duration::from_secs(90);
-
-pub struct ImportedPlaylist {
-    pub name: String,
-    pub tracks: Vec<Track>,
-    pub skipped: usize,
-}
 
 #[derive(Clone)]
 pub struct Profile {
@@ -401,6 +397,17 @@ impl Session {
             })
             .await;
         stage.read_finished(result)
+    }
+
+    pub async fn playlist_by_id(
+        &self,
+        id: &str,
+        max_tracks: usize,
+    ) -> Result<ImportedPlaylist, Error> {
+        if !spotify_id(id) {
+            return Err(Error::InvalidPlaylist);
+        }
+        self.playlist(id, max_tracks).await
     }
 
     async fn while_active<T>(
@@ -1269,7 +1276,7 @@ impl Session {
             collection.add_rows(rows, layout, stage)
         })
         .await?;
-        Ok(collection.finish("Liked Songs".to_owned()))
+        Ok(collection.finish("Liked Songs".to_owned(), None))
     }
 
     async fn verified_unversioned_pages(
@@ -1335,6 +1342,7 @@ impl Session {
         let uri = format!("spotify:playlist:{id}");
         let mut collection = TrackCollection::default();
         let mut metadata = None;
+        let mut cover_url = None;
         loop {
             let stage = ImportStage::new("partner_playlist", page_phase(collection.offset));
             let result = self
@@ -1378,6 +1386,9 @@ impl Session {
             } else {
                 metadata = Some((name.to_owned(), revision.clone()));
             }
+            if cover_url.is_none() {
+                cover_url = pick_spotify_playlist_cover(partner_playlist_images(playlist));
+            }
             let contents =
                 typed(playlist.get("content"), "PlaylistItemsPage").map_err(|error| {
                     stage.report_incomplete(error, "invalid_playlist_content_shape")
@@ -1389,7 +1400,7 @@ impl Session {
                 TrackRows::Playlist,
                 stage,
             )? {
-                return Ok(collection.finish(name.to_owned()));
+                return Ok(collection.finish(name.to_owned(), cover_url));
             }
         }
     }
@@ -1447,7 +1458,10 @@ impl Session {
         if after.get("name").and_then(nonempty) != Some(name) {
             return Err(verify.incomplete("playlist_name_changed"));
         }
-        Ok(collection.finish(name.to_owned()))
+        let cover_url = after
+            .get("images")
+            .and_then(spotify_playlist_cover_from_api);
+        Ok(collection.finish(name.to_owned(), cover_url))
     }
 }
 
@@ -1924,11 +1938,12 @@ impl TrackCollection {
         Ok(())
     }
 
-    fn finish(self, name: String) -> ImportedPlaylist {
+    fn finish(self, name: String, cover_url: Option<String>) -> ImportedPlaylist {
         ImportedPlaylist {
             name,
             tracks: self.tracks,
             skipped: self.skipped,
+            cover_url,
         }
     }
 }
@@ -2243,18 +2258,12 @@ fn partner_library_item(row: &Value) -> Result<Option<Playlist>, Error> {
             uri: owner.get("uri").and_then(nonempty).map(str::to_owned),
         })
         .unwrap_or_default();
-    let cover_groups = data.pointer("/images/items").and_then(Value::as_array);
-    let images = cover_groups
-        .into_iter()
-        .flatten()
-        .flat_map(|group| graph_images(group.get("sources")))
-        .collect();
     Ok(Some(Playlist {
         id: id.to_owned(),
         name: name.to_owned(),
         uri: uri.to_owned(),
         owner,
-        images,
+        images: partner_playlist_images(data),
         description: data
             .get("description")
             .and_then(nonempty)
@@ -2269,6 +2278,15 @@ fn partner_library_item(row: &Value) -> Result<Option<Playlist>, Error> {
         },
         ..Default::default()
     }))
+}
+
+fn partner_playlist_images(data: &Value) -> Vec<Image> {
+    data.pointer("/images/items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|group| graph_images(group.get("sources")))
+        .collect()
 }
 
 fn graph_images(value: Option<&Value>) -> Vec<Image> {
