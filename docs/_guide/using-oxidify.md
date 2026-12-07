@@ -177,12 +177,13 @@ when a label or promoter uploaded it or the length is missing. A Topic or
 VEVO channel naming a different artist still needs review, even if the
 length matches. **Needs review** means YouTube has likely candidates but
 none is certain. **Not found** means nothing relevant came back.
-**Not searched** means YouTube was too busy to answer; Oxidify retries
-those a few times with pauses and the rest are
-searched again the next time you choose **Find matches**. Open **Recordings**
-to see saved matches and songs that need attention, or click **Choose recording** next to a song to
-open its suggestions directly. Choose **Use this recording** to save one or
-**Skip for now** to return later. Choose **View recording** to check or
+**Not searched** includes unmatched songs without search results, such as
+newly pasted songs and songs whose search could not finish. Oxidify retries
+if YouTube is too busy to answer. If the search still fails, the row shows
+what went wrong; choose **Find matches** to try again. Open **Recordings** to
+see saved matches and songs that need attention. Click **Choose recording**
+next to a song to open its suggestions, then **Use this recording** to save
+one or **Skip for now** to return later. Choose **View recording** to check or
 replace a saved match. Spotify track links pasted from **Your Library**
 show titles as Spotify returns them, without waiting for the recording search.
 If an older import still shows **Spotify track**, use
@@ -210,9 +211,10 @@ check the queue before retrying. Use the playlist’s **More** menu to rename
 it or add songs. Use each song’s menu to move it up or down or remove it.
 **Add tracks** accepts one artist and title per line or Spotify track links,
 up to 5,000 songs. A recording reviewed from a YouTube import is labeled
-**YouTube recording**. **Clear recording** removes the saved choice from the
-local entry. For a matched song, **Clear match** lets **Find matches** look
-for a recording again.
+**YouTube recording**. **Clear recording** or **Clear match** removes the
+saved choice from the local entry and keeps that song open for review. Check
+another link there, or return to **Recordings** and choose **Find matches**
+to search again.
 
 Choose **Preview on YouTube Music** to open a suggested recording in your
 browser. YouTube Music handles playback, track availability, and ads.

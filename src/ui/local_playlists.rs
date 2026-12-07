@@ -131,7 +131,7 @@ impl Filter {
         match self {
             Filter::NeedsCheck => status == Status::NeedsCheck,
             Filter::NotFound => status == Status::NotFound,
-            Filter::NotSearched => status == Status::NotSearched,
+            Filter::NotSearched => matches!(status, Status::NotSearched | Status::SearchFailed),
             Filter::Found => status == Status::Found,
             Filter::All => true,
         }
@@ -150,7 +150,7 @@ enum Status {
     NeedsCheck,
     NotFound,
     NotSearched,
-    Unmatched,
+    SearchFailed,
 }
 
 impl Status {
@@ -158,13 +158,13 @@ impl Status {
         if track.selected.is_some() {
             Self::Found
         } else if failed {
-            Self::NotSearched
+            Self::SearchFailed
         } else if candidates.is_some_and(|choices| !choices.is_empty()) {
             Self::NeedsCheck
         } else if candidates.is_some() {
             Self::NotFound
         } else {
-            Self::Unmatched
+            Self::NotSearched
         }
     }
 }
@@ -2423,9 +2423,9 @@ fn managed_tracks(
         return;
     }
 
+    let not_searched = Filter::NotSearched.count(&statuses);
     if did_search.is_some() && !editing {
         let not_found = Filter::NotFound.count(&statuses);
-        let not_searched = Filter::NotSearched.count(&statuses);
         let matched = Filter::Found.count(&statuses);
         let mut summary = vec![if recordings {
             format!("{matched} matched")
@@ -2467,7 +2467,9 @@ fn managed_tracks(
             Filter::NeedsCheck
         })
     };
-    if did_search.is_some() && !editing {
+    let show_filters =
+        did_search.is_some() || recordings && (not_searched > 0 || panel.filter.is_some());
+    if show_filters && !editing {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for option in Filter::ALL {
@@ -2487,7 +2489,7 @@ fn managed_tracks(
         let message = match filter {
             Filter::NeedsCheck => "No songs need review.",
             Filter::NotFound => "Every searched song has a match or suggestions to review.",
-            Filter::NotSearched => "Every song was searched.",
+            Filter::NotSearched => "No unmatched songs are waiting to be searched.",
             Filter::Found => "Nothing has been matched yet. Choose Find matches to search YouTube.",
             Filter::All => "This playlist has no songs.",
         };
@@ -2592,7 +2594,7 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
             let (label, enabled) = match status {
                 Status::Found => ("View recording", true),
                 Status::NeedsCheck => ("Choose recording", true),
-                Status::NotFound | Status::NotSearched | Status::Unmatched => {
+                Status::NotFound | Status::NotSearched | Status::SearchFailed => {
                     ("Add recording", true)
                 }
             };
@@ -2608,22 +2610,19 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
                         Status::Found => ("Matched", palette.accent),
                         Status::NeedsCheck => ("Needs review", palette.warning),
                         Status::NotFound => ("Not found", palette.danger),
-                        Status::NotSearched => ("Not searched", palette.warning),
-                        Status::Unmatched => ("", palette.secondary),
+                        Status::NotSearched => ("Not searched", palette.secondary),
+                        Status::SearchFailed => ("Not searched", palette.warning),
                     };
-                    if !mark.is_empty() {
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, color);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(mark)
-                                    .font(theme::medium(12.0))
-                                    .color(color),
-                            )
-                            .truncate(),
-                        );
-                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.0, color);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(mark)
+                                .font(theme::medium(12.0))
+                                .color(color),
+                        )
+                        .truncate(),
+                    );
                     left_sized(
                         ui,
                         20.0,
@@ -2637,14 +2636,14 @@ fn track_row(ui: &mut egui::Ui, palette: &Palette, row: Row, panel: &mut Panel) 
                 });
                 let note = match (track.selected.as_ref(), candidates, status) {
                     (Some(selected), _, _) => candidate_text(selected),
+                    (None, _, Status::SearchFailed) => metadata_error
+                        .unwrap_or("YouTube was busy. Choose Find matches to search again.")
+                        .to_owned(),
                     (None, Some([best, ..]), _) => {
                         format!("Suggested: {} · Not selected", candidate_text(best))
                     }
-                    (_, _, Status::NotSearched) => metadata_error
-                        .unwrap_or("YouTube was busy. Choose Find matches to search again.")
-                        .to_owned(),
                     (None, Some(_), _) => "No match found on YouTube".to_owned(),
-                    (None, None, _) => String::new(),
+                    (None, None, _) => "No search results yet.".to_owned(),
                 };
                 left_sized(
                     ui,
@@ -2808,15 +2807,7 @@ fn review_card(
             secondary(ui, palette, recording_label);
             secondary(ui, palette, candidate_text(current));
             if theme::pill_button(ui, palette, clear_label, false).clicked() {
-                actions.push(Action::ResetLocalPlaylistMatch {
-                    playlist,
-                    track: index,
-                });
-                if let Some(request) = panel.recording_request.take() {
-                    actions.push(Action::CancelLocalPlaylistRecording(request));
-                }
-                panel.recording_link.clear();
-                panel.review = None;
+                clear_recording(panel, actions, playlist, index);
             }
         } else if candidates.is_empty() {
             secondary(
@@ -2852,14 +2843,7 @@ fn review_card(
                         if current {
                             secondary(ui, palette, recording_label);
                             if theme::pill_button(ui, palette, clear_label, false).clicked() {
-                                actions.push(Action::ResetLocalPlaylistMatch {
-                                    playlist,
-                                    track: index,
-                                });
-                                if let Some(request) = panel.recording_request.take() {
-                                    actions.push(Action::CancelLocalPlaylistRecording(request));
-                                }
-                                panel.recording_link.clear();
+                                clear_recording(panel, actions, playlist, index);
                             }
                         } else if theme::pill_button(
                             ui,
@@ -2964,6 +2948,14 @@ fn review_card(
             }
         });
     });
+}
+
+fn clear_recording(panel: &mut Panel, actions: &mut Vec<Action>, playlist: u64, track: usize) {
+    actions.push(Action::ResetLocalPlaylistMatch { playlist, track });
+    if let Some(request) = panel.recording_request.take() {
+        actions.push(Action::CancelLocalPlaylistRecording(request));
+    }
+    panel.recording_link.clear();
 }
 
 fn candidate_text(candidate: &Candidate) -> String {
