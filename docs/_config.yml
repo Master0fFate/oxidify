@@ -92,7 +92,7 @@ jekyll_vitepress:
     enabled: true
     repository: Master0fFate/oxidify
     text: Star
-    show_count: true
+    show_count: false
   github_sponsor:
     enabled: false
 

@@ -1,0 +1,104 @@
+:root {
+  --oxidify-chrome-line: #e7e7ee;
+  --oxidify-chrome-surface: #f7f7fa;
+}
+
+html.dark {
+  --oxidify-chrome-line: #2b2b33;
+  --oxidify-chrome-surface: #18181d;
+}
+
+.VPNav,
+.VPLocalNav {
+  --vp-c-gutter: var(--oxidify-chrome-line);
+}
+
+.VPLocalNav .menu,
+.VPLocalNav .VPLocalNavOutlineDropdown > button {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.VPNavBarTitle .title {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+
+.VPNavBarMenuLink {
+  position: relative;
+}
+
+.VPNavBarMenuLink.active {
+  font-weight: 600;
+}
+
+.VPNavBarMenuLink.active:not([data-collections])::after {
+  position: absolute;
+  inset: auto 12px 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: currentColor;
+  content: "";
+}
+
+.VPNavBar .appearance + .social-links::before {
+  width: 0;
+  margin: 0 8px;
+}
+
+.VPSidebar {
+  --vp-sidebar-bg-color: var(--oxidify-chrome-surface);
+}
+
+.VPSidebarItem.is-link.is-active > .item > .link {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: 4px;
+  background: var(--vp-c-brand-soft);
+}
+
+.VPSidebarItem.is-link.is-active > .item > .link > .text {
+  font-weight: 600;
+}
+
+:where(.VPNav, .VPLocalNav, .VPSidebar) :is(a, button):focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+@media (max-width: 959px) {
+  .VPNavBar.has-sidebar:not(.screen-open) .divider-line {
+    background-color: transparent;
+  }
+}
+
+@media (min-width: 768px) {
+  .VPNavBarSearchButton {
+    min-height: 44px;
+    border-radius: 6px;
+    background-color: var(--oxidify-chrome-surface);
+  }
+}
+
+@media (min-width: 960px) {
+  .VPNavBar.home:not(.top) {
+    transition: none;
+  }
+
+  .VPNavBarTitle.has-sidebar .title {
+    border-bottom-color: transparent;
+  }
+
+  .VPNavBar.has-sidebar .divider {
+    padding-left: 0;
+  }
+
+  .VPSidebar {
+    border-inline-end: 1px solid var(--oxidify-chrome-line);
+  }
+
+  .dark .VPSidebar {
+    box-shadow: none;
+  }
+}

@@ -5,7 +5,14 @@ nav_order: 1
 ---
 
 {% assign v = site.oxidify_version %}
-{% assign base = "https://github.com/Master0fFate/oxidify/releases/download/v" | append: v %}
+{% assign releases = 'https://github.com/Master0fFate/oxidify/releases' %}
+{% assign base = releases | append: '/download/v' | append: v %}
+{% assign package = base | append: '/oxidify-v' | append: v %}
+{% assign macos = package | append: '-macos-universal.dmg' %}
+{% assign windows_x64 = package | append: '-x86_64-pc-windows-msvc-setup.exe' %}
+{% assign windows_arm64 = package | append: '-aarch64-pc-windows-msvc-setup.exe' %}
+{% assign linux_x64 = package | append: '-x86_64-unknown-linux-gnu.tar.gz' %}
+{% assign linux_arm64 = package | append: '-aarch64-unknown-linux-gnu.tar.gz' %}
 {% assign getting_started = '/getting-started/' | relative_url %}
 
 <link rel="stylesheet" href="{{ '/assets/css/download.css' | relative_url }}">
@@ -13,28 +20,56 @@ nav_order: 1
 <div class="oxidify-download" markdown="1">
 
 <div class="download-intro">
-  <h1>Download Oxidify</h1>
-  <p>Get the desktop music player for macOS, Windows, or Linux.</p>
-  <nav class="download-platforms" aria-label="Choose your platform">
-    <a href="#macos">macOS</a>
-    <a href="#windows">Windows</a>
-    <a href="#linux">Linux</a>
-  </nav>
   <div class="download-release">
-    <strong>Current release: v{{ v }}</strong>
-    <a href="{{ base }}/checksums.txt">SHA-256 checksums</a>
-    <a href="https://github.com/Master0fFate/oxidify/releases">All releases</a>
+    <img src="{{ '/assets/images/logo.svg' | relative_url }}" width="40" height="40" alt="">
+    <span>Release <strong>v{{ v }}</strong></span>
+  </div>
+  <h1>Download Oxidify</h1>
+  <p>A native desktop player for your music library.</p>
+</div>
+
+<div class="download-platforms" role="group" aria-label="Download packages">
+  <div class="download-platform">
+    <a class="download-notes" href="#macos" aria-label="macOS installation notes">
+      <strong>macOS</strong><span>Disk image · .dmg</span>
+    </a>
+    <div class="download-files">
+      <a class="download-file no-icon" href="{{ macos }}" aria-label="Download macOS Universal disk image (.dmg)">Universal</a>
+    </div>
+  </div>
+  <div class="download-platform">
+    <a class="download-notes" href="#windows" aria-label="Windows installation notes">
+      <strong>Windows</strong><span>Installer · .exe</span>
+    </a>
+    <div class="download-files">
+      <a class="download-file no-icon" href="{{ windows_x64 }}" aria-label="Download Windows x64 installer (.exe), for most PCs"><span>x64 <small>Most PCs</small></span></a>
+      <a class="download-file no-icon" href="{{ windows_arm64 }}" aria-label="Download Windows ARM64 installer (.exe)">ARM64</a>
+    </div>
+  </div>
+  <div class="download-platform">
+    <a class="download-notes" href="#linux" aria-label="Linux installation notes">
+      <strong>Linux</strong><span>Archive · .tar.gz</span>
+    </a>
+    <div class="download-files">
+      <a class="download-file no-icon" href="{{ linux_x64 }}" aria-label="Download Linux x86_64 archive (.tar.gz)">x86_64</a>
+      <a class="download-file no-icon" href="{{ linux_arm64 }}" aria-label="Download Linux ARM64 archive (.tar.gz)">ARM64</a>
+    </div>
   </div>
 </div>
 
-<p class="download-next"><a href="#update-from-oxidify">Already installed? Update from Oxidify</a></p>
+<div class="download-tools">
+  <a href="{{ base }}/checksums.txt">SHA-256 checksums</a>
+  <a href="{{ releases }}">All releases</a>
+  <a href="#portable-zip">Windows portable ZIP</a>
+  <a href="#update-from-oxidify">In-app updates</a>
+</div>
 
 ## macOS
 
 One disk image for Apple Silicon and Intel. Open it and drag **Oxidify** to **Applications**.
 
 <div class="download-options">
-  <a href="{{ base }}/oxidify-v{{ v }}-macos-universal.dmg">Download for macOS <span>Universal · .dmg</span></a>
+  <a class="no-icon" href="{{ macos }}">Download for macOS <span>Universal · .dmg</span></a>
 </div>
 
 ### First open on macOS
@@ -65,8 +100,8 @@ installer or the portable app. If you trust the download and have
 ### Installer
 
 <div class="download-options">
-  <a href="{{ base }}/oxidify-v{{ v }}-x86_64-pc-windows-msvc-setup.exe">Windows x64 installer <span>.exe</span></a>
-  <a href="{{ base }}/oxidify-v{{ v }}-aarch64-pc-windows-msvc-setup.exe">Windows ARM64 installer <span>.exe</span></a>
+  <a class="no-icon" href="{{ windows_x64 }}">Windows x64 installer <span>.exe</span></a>
+  <a class="no-icon" href="{{ windows_arm64 }}">Windows ARM64 installer <span>.exe</span></a>
 </div>
 
 [Set up your first playlist]({{ getting_started }}#listen-without-connecting-spotify) after installing.
@@ -75,9 +110,9 @@ installer or the portable app. If you trust the download and have
 
 Unpack the ZIP and run `oxidify.exe`. Portable installs update manually.
 
-<div class="download-options download-options-secondary">
-  <a href="{{ base }}/oxidify-v{{ v }}-x86_64-pc-windows-msvc.zip">Windows x64 portable <span>.zip</span></a>
-  <a href="{{ base }}/oxidify-v{{ v }}-aarch64-pc-windows-msvc.zip">Windows ARM64 portable <span>.zip</span></a>
+<div class="download-options">
+  <a class="no-icon" href="{{ package }}-x86_64-pc-windows-msvc.zip">Windows x64 portable <span>.zip</span></a>
+  <a class="no-icon" href="{{ package }}-aarch64-pc-windows-msvc.zip">Windows ARM64 portable <span>.zip</span></a>
 </div>
 
 ## Linux
@@ -86,8 +121,8 @@ Unpack the archive under your home directory. You can link to `oxidify` from a
 folder on your PATH; keep the original extracted folder intact for in-app updates.
 
 <div class="download-options">
-  <a href="{{ base }}/oxidify-v{{ v }}-x86_64-unknown-linux-gnu.tar.gz">Linux x86_64 archive <span>.tar.gz</span></a>
-  <a href="{{ base }}/oxidify-v{{ v }}-aarch64-unknown-linux-gnu.tar.gz">Linux ARM64 archive <span>.tar.gz</span></a>
+  <a class="no-icon" href="{{ linux_x64 }}">Linux x86_64 archive <span>.tar.gz</span></a>
+  <a class="no-icon" href="{{ linux_arm64 }}">Linux ARM64 archive <span>.tar.gz</span></a>
 </div>
 
 To add Oxidify to your launcher, copy the desktop entry and icon from the
