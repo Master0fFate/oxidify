@@ -199,7 +199,7 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   through yt-dlp. Native search skips results without a usable duration, which
   can include live or upcoming videos. Spotify tokens are never sent to an
   alternate provider. yt-dlp is never downloaded at runtime. For YouTube
-  stream lookup, Windows installers released after v1.2.0 supply Node.js;
+  stream lookup, Windows installers from v1.2.1 onward supply Node.js;
   Oxidify passes its absolute path to yt-dlp. Without the bundled runtime,
   yt-dlp can use Deno 2.3+ or fall back to Node.js 22+ from your PATH.
   Oxidify disables Deno's update check and telemetry for that process and

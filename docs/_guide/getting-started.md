@@ -130,8 +130,8 @@ DRM. Oxidify does not ship a Piped instance. It does embed an official pinned
 yt-dlp build in each supported release binary, extracts it into the local state
 directory, and never downloads yt-dlp at runtime. A yt-dlp you installed is
 preferred over the bundle only when it is strictly newer. Windows installers
-released after v1.2.0 include their own JavaScript runtime. Otherwise, if
-yt-dlp cannot resolve YouTube audio, install
+from v1.2.1 onward include Node.js. Otherwise, if yt-dlp cannot resolve YouTube
+audio, install
 [Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/) or
 [Node.js 22+](https://nodejs.org/en/download/) on your PATH and restart Oxidify.
 If you use your own yt-dlp, check that it

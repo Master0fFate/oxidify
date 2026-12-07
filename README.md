@@ -324,7 +324,7 @@ that bundle only when its version is strictly newer than the pin. The
 playlist import uses it too. Spotify tokens are never sent to those tools, and
 the result is not Spotify audio.
 Some YouTube audio URLs need a JavaScript runtime, especially when signed in.
-Windows installers released after v1.2.0 include a private copy of Node.js for
+Windows installers from v1.2.1 onward include a private copy of Node.js for
 yt-dlp. Setup installs it offline alongside Oxidify without changing PATH.
 For older installers, the portable ZIP, source builds, macOS, and Linux, install
 [Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/)

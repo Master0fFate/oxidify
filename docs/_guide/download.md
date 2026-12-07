@@ -99,9 +99,8 @@ installer or the portable app. If you trust the download and have
 
 ### Installer
 
-Windows installers released after v1.2.0 include the JavaScript runtime needed
-for YouTube playback. Setup installs it offline alongside Oxidify without
-changing PATH.
+Windows installers from v1.2.1 onward include Node.js for YouTube playback.
+Setup installs it offline alongside Oxidify without changing PATH.
 
 <div class="download-options">
   <a class="no-icon" href="{{ windows_x64 }}">Windows x64 installer <span>.exe</span></a>
