@@ -11,35 +11,32 @@ significant amount of memory. Most lightweight alternatives use a terminal
 interface. Oxidify provides a small graphical client instead.
 
 Oxidify is a native music player written in Rust with
-[egui](https://github.com/emilk/egui), playing music through
-[librespot](https://github.com/librespot-org/librespot). It is a single native
-binary that starts in well under a second and uses a layout similar to
-Spotify's desktop client.
+[egui](https://github.com/emilk/egui). Listen to imported playlists without
+connecting Spotify, or connect your account for Spotify features, including
+playback through [librespot](https://github.com/librespot-org/librespot).
+Oxidify is a single native binary with a layout similar to Spotify's desktop
+client.
 
-![Oxidify showing a playlist with the Now Playing view open and a track playing](/screenshot.png)
+![Oxidify showing a playlist with the Now Playing view open and a track playing]({{ '/screenshot.png' | relative_url }}){: width="2131" height="1108" }
 
 ## What it does
 
-- **Plays music on this computer.** With Spotify Premium, Oxidify is a
-  Spotify Connect device: pick it from your phone, or press play here.
-  Gapless, up to 320 kbps, with optional volume normalisation and an on-disk
-  audio cache.
-- **Alternate local audio.** You can play imported playlists without
-  connecting a Spotify account. Oxidify
-  races native YouTube and optional Piped search, then applies one match
-  score across all results. yt-dlp resolves
-  the audio URL, racing Piped when you set one. Those matches are not Spotify
-  audio; the interface labels their actual route, and you are responsible for
-  using this lawfully under the terms of your account and of the providers you
-  configure.
+- **Spotify on this computer.** With confirmed Spotify Premium and a separate
+  playback approval, Oxidify is a Spotify Connect device: pick it from your
+  phone, or press play here. Spotify audio is gapless at up to 320 kbps, with
+  optional volume normalisation and an on-disk audio cache.
+- **Alternate local audio.** Play imported playlists without connecting a
+  Spotify account. Oxidify streams YouTube imports as saved and looks for
+  third-party recordings for imported Spotify tracks. Local means playback
+  on this computer, not offline playback. This is not Spotify audio; the
+  interface labels the source. Follow your account and provider terms.
+  [Import a playlist]({{ '/getting-started/' | relative_url }}#listen-without-connecting-spotify).
 - **Controls other devices.** Move playback to a speaker, a phone, or
   another computer from the device picker, and keep controlling it: play,
   pause, skip, seek, shuffle, repeat, volume.
-- **Library access.** Playlists, Liked Songs, saved albums, followed
-  artists, podcasts, and saved episodes, filterable in the sidebar and as
-  full pages. Playlists you own can be created, edited, and reordered.
-- **Search** across songs, artists, albums, playlists, podcasts, and
-  episodes, with artist pages, discographies, and related artists.
+- **Library and search.** Browse saved imports or connect a Spotify app for
+  library access, catalogue search, and playlist editing. What you can see
+  and edit depends on what Spotify makes available to that app.
 - **Stays out of the way.** Closing the window keeps the music playing from
   the system tray. MPRIS means your media keys, your bar, and `playerctl`
   see it like any other player. Every common action has a keyboard shortcut.
@@ -51,22 +48,23 @@ Spotify's desktop client.
 
 Oxidify deliberately has a limited scope:
 
-- **New sign-ins use your own Spotify app.** The sign-in screen explains
-  how to set one up. Spotify requires Premium for the account that creates
-  the app registration and limits what personal apps can see.
+- **Connect Spotify with a developer app.** This is optional for local
+  imports. To connect, create an app or use one whose owner has granted your
+  account access. Spotify requires Premium to create the app registration and
+  limits what personal apps can see.
   [Setup guide]({{ "/make-it-even-faster/" | relative_url }}).
 - **Spotify Connect on this computer needs confirmed Spotify Premium** and
   a separate browser approval. Free accounts and accounts with an unconfirmed
-  plan use alternate local audio for third-party matches. [How it connects](/how-it-connects/).
-- Local playback tops out at 320 kbps. Spotify protects its lossless streams
+  plan use alternate local audio for third-party matches. [How it connects]({{ '/how-it-connects/' | relative_url }}).
+- Spotify playback on this computer tops out at 320 kbps. Spotify protects its lossless streams
   with DRM that librespot does not support, and Oxidify will not circumvent
   it. This can change if [lawful support lands upstream](https://github.com/librespot-org/librespot/issues/1583).
 - Alternate playback does not support podcasts, and Spotify Lossless is not
   available through it either.
 - No video podcasts or social features.
-- Oxidify is an **unofficial** client built on Spotify's public Web API
-  and librespot. Spotify changes these from time to time; when they do,
-  features can break until the client catches up.
+- Oxidify is an **unofficial** client that uses Spotify's public Web API
+  and librespot. Optional web sign-in for playlist import uses separate
+  Spotify web-player interfaces that can change or stop working without notice.
 
 If something misbehaves, [an issue](https://github.com/Master0fFate/oxidify/issues)
 should include the output of `oxidify -v`, what happened, and what you

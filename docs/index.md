@@ -1,12 +1,12 @@
 ---
 layout: home
 title: Oxidify
-description: A fast, native music player for your Spotify library, for Linux, macOS, and Windows, written in Rust.
+description: A fast, native desktop player for your Spotify library and imported playlists, for Linux, macOS, and Windows.
 permalink: /
 hero:
   name: Oxidify
   text: Your library, native and fast
-  tagline: A lightweight player for your Spotify library with local playback, alternate local audio, and Spotify Connect controls for Linux, macOS, and Windows.
+  tagline: Listen to imported playlists without connecting Spotify, or connect your account for library and playback controls. For Linux, macOS, and Windows.
   actions:
     - theme: brand
       text: Download
@@ -20,8 +20,8 @@ hero:
   image:
     src: /screenshot.png
     alt: "Oxidify showing the Late night focus playlist with the Now Playing view open, a track playing, and Your Library on the left"
-    width: 1860
-    height: 1200
+    width: 2131
+    height: 1108
 
 features:
   - icon: ⚡
@@ -29,13 +29,13 @@ features:
     details: A native binary that starts in well under a second and uses little memory while it runs.
   - icon: 🔊
     title: Spotify Connect
-    details: Play locally, gapless and at up to 320 kbps, or control playback on a speaker, phone, or TV from the same window.
+    details: With confirmed Spotify Premium and separate playback approval, play Spotify audio on this computer, gapless and at up to 320 kbps. Control other devices from the same window.
   - icon: 🎧
     title: Alternate local audio
-    details: "Free listeners can play imported playlists without connecting a Spotify account. Oxidify labels the source. You are responsible for following your account and provider terms."
+    details: "Import public or unlisted YouTube playlists by link, or bring a track list. Audio streams from third-party recordings, not Spotify. Oxidify labels the source. Follow your account and provider terms."
   - icon: 📚
     title: Library and search
-    details: Browse playlists, Liked Songs, albums, artists, and podcasts. Search the catalogue and edit playlists you own.
+    details: Browse your saved imports, or connect a Spotify app for library and catalogue access. What you can see or edit depends on what Spotify makes available to that app.
   - icon: 🎨
     title: Familiar interface
     details: Pages and the player can take their colour from the album art. Choose a light or dark theme, or follow the system.

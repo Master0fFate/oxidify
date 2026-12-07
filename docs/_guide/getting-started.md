@@ -6,49 +6,52 @@ nav_order: 2
 
 ## Install
 
-The [Download page](/download/) has installers and archives for macOS,
-Windows, and Linux.
+Get the installer or archive for your platform from the
+[Download page]({{ '/download/' | relative_url }}) or [build from source](#build-from-source).
 
-Or build from source with [Rust](https://rustup.rs) 1.95 or newer:
+## Listen without connecting Spotify
 
-```sh
-git clone https://github.com/Master0fFate/oxidify
-cd oxidify
-cargo install --path .
-```
+Start in **Your Library → Import playlists**. Connecting Spotify is optional
+for listening to saved imports. Alternate local audio streams third-party
+recordings on this computer, not Spotify audio or offline files.
 
-On Linux the GUI needs the development packages any egui application does,
-plus audio. On Arch:
+### Import a YouTube playlist
 
-```sh
-sudo pacman -S --needed alsa-lib libpulse libxkbcommon wayland
-```
+Choose **Import a YouTube playlist**. Paste public or unlisted YouTube or
+YouTube Music playlist links, one per line. Use the playlist’s own link,
+not a video link. No YouTube sign-in is needed to import. Oxidify keeps
+recordings in order, skips entries YouTube reports as unavailable, and
+plays the saved recordings without searching for substitutes. The playlist
+uses its original cover if available, otherwise the first available
+recording’s thumbnail. You can set your own cover.
 
-On Debian or Ubuntu:
+### Paste tracks without signing in
 
-```sh
-sudo apt install libasound2-dev libpulse-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-```
+Choose **Paste track list or playlist links**. In the Spotify desktop app,
+open a playlist, click a song, and press Ctrl+A then Ctrl+C (Cmd+A then
+Cmd+C on Mac) to copy the track links. Or enter `Artist - Title`, one song
+per line. Paste into **Tracks** and choose **Save playlist**.
 
-Oxidify uses system fonts for scripts that its interface font does not
-cover, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai, and Indic
-scripts. macOS and Windows include fonts for the common cases. On Linux,
-install `noto-fonts` and `noto-fonts-cjk` (Arch) or `fonts-noto` and
-`fonts-noto-cjk` (Debian or Ubuntu) if titles appear as empty boxes.
+If you have a Playlist JSON file from your Spotify account data, choose
+**From a Spotify export file** instead.
+[Spotify’s export instructions](https://community.spotify.com/forum/en/kb/articles/781-how-can-i-download-playlist-data).
 
-![Japanese, Chinese, and Korean titles in a playlist](/assets/images/scripts.png)
-
-A desktop entry ships in `packaging/applications/oxidify.desktop`.
+Open **Recordings** to review matches or use **Find matches** to look up
+recordings again. Choose **Play** to listen in Oxidify.
+[Using local playlists]({{ '/using-oxidify/' | relative_url }}#local-playlists).
 
 ## Import Spotify playlists
 
-You can start without connecting Spotify. See
-[Use Oxidify with Spotify Free](https://github.com/Master0fFate/oxidify#use-oxidify-with-spotify-free).
+Even public Spotify playlist links require a Spotify session. Choose **Paste
+track list or playlist links** and paste one playlist share link per line,
+separately from individual tracks. Oxidify uses the Spotify web import session
+if active, or your connected developer app otherwise. What you can import
+depends on what Spotify makes available to that session. Development Mode
+can read tracks only in playlists you own or collaborate on.
 
-If you're already connected through an authorized developer app, choose
-**Import playlists → Import using developer app** in **Your Library**. Choose **Import** next to a
-playlist. To pick up changes later, open the saved copy and choose
-**More → Refresh from Spotify**.
+If you already connected a developer app, choose **Import using developer app**
+and select **Import** next to a playlist. To pick up changes
+later, open the saved copy and choose **More → Refresh from Spotify**.
 [Spotify app access rules](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
 
 ## Import with Spotify web sign-in
@@ -60,24 +63,16 @@ first launch, if you open this setup from Home, choose **Continue without
 Spotify** to return to Home without signing in or importing anything.
 
 This uses Spotify's web-player interfaces, which can change or stop working
-without notice. It does not connect Spotify playback. Sign out of this import
-session from **Settings → About → Back to onboarding**.
+without notice. It does not connect Spotify playback. On Windows this feature
+uses the Microsoft Edge WebView2 Runtime. Sign out of this import session
+from **Settings → About → Back to onboarding**.
 
-## Paste tracks without signing in
+## Connect Spotify (optional)
+{: #sign-in }
 
-Choose **Paste track list** on the opening screen, or reopen it through
-**Settings → About → Back to onboarding**. To copy a whole list at once,
-open the playlist in the Spotify desktop app, click a song, and press
-Ctrl+A then Ctrl+C (Cmd+A then Cmd+C on Mac) to copy the track links.
-With a Spotify account data download, choose **Choose Spotify export file**
-there and pick a Playlist JSON file. [Spotify's copy instructions](https://community.spotify.com/forum/en/kb/articles/781-how-can-i-download-playlist-data).
-
-Name the playlist, paste the links into **Tracks**, and choose **Save
-playlist**. You can also enter `Artist - Title`, one song per line. Choose
-**Find matches** to look up recordings, then open **Recordings** to
-review the results. Choose **Play** to listen in Oxidify. [Using local playlists]({{ "/using-oxidify/" | relative_url }}#local-playlists).
-
-## Sign in
+Choose **Connect Spotify** from the account control to use a Spotify
+developer app for library and catalogue access. This is separate from
+Spotify web sign-in for imports.
 
 Choose **?** next to **Spotify Client ID** on the sign-in screen. It
 explains how to set up a free app registration on Spotify's website.
@@ -100,10 +95,11 @@ If Spotify stops accepting it, follow the setup steps above. Coming
 from Fastpotify? Oxidify imports your settings, sign-ins, skins, and
 playback credentials from Fastpotify's directories the first time.
 
-## Enable playback on this computer
+## Enable Spotify playback on this computer
+{: #enable-playback-on-this-computer }
 
-Playing music *on this machine* requires a second browser approval because
-Spotify treats streaming as a separate grant
+Playing **Spotify audio** on this computer requires a second browser approval
+because Spotify treats streaming as a separate grant
 ([why]({{ "/how-it-connects/" | relative_url }})). Take it from the device menu (the speaker icon
 in the player bar, then **Play here, set up once**) or from Settings.
 This option is available when Oxidify can confirm Spotify Premium on the
@@ -119,13 +115,11 @@ Oxidify offers Spotify Connect playback on this computer when it can
 confirm Premium. It selects **Alternate local audio** for a Free account
 or when Spotify leaves the plan unconfirmed. You can also select alternate
 audio in Settings.
-The app still uses the Spotify Web API for your library and search, then looks
-up a third-party match. Native YouTube is ready without extra setup. You can
-also add a Piped endpoint in Settings. Those providers search concurrently and
-the existing match score chooses the strongest result. Search and stream
-lookups are remembered in a bounded file. yt-dlp resolves the playable audio
-URL, racing Piped when you set one, and also searches when the others find no
-match. If YouTube makes yt-dlp confirm it is not a bot, add a
+When connected, the app still uses the Spotify Web API for your library and
+search. For Spotify tracks, Oxidify searches YouTube and any Piped endpoint
+you add in Settings for third-party recordings. yt-dlp and optional Piped
+resolve audio streams; yt-dlp can also search if no match qualifies, except
+when native YouTube search hits a rate limit. If YouTube makes yt-dlp confirm it is not a bot, add a
 `cookies.txt` from a browser signed in to YouTube under Settings → YouTube
 cookies; only yt-dlp gets them.
 
@@ -133,9 +127,10 @@ That mode is not Spotify Connect, not Spotify audio, and not a way to bypass
 DRM. Oxidify does not ship a Piped instance. It does embed an official pinned
 yt-dlp build in each supported release binary, extracts it into the local state
 directory, and never downloads yt-dlp at runtime. A yt-dlp you installed is
-used only when its version is strictly newer than that pin. Install
+preferred over the bundle only when it is strictly newer. Install
 [Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
-on your PATH for full YouTube format support through yt-dlp. You are responsible
+on your PATH to help yt-dlp resolve some YouTube streams. Alternate audio plays
+AAC/M4A or MP3, not Opus/WebM. You are responsible
 for provider endpoints, binaries, and terms. Podcasts are not supported. A weak match is never played; you
 can choose to skip to the next track instead. Playback starts as soon as the
 audio headers are in. An M4A file with metadata at the end may wait until download
@@ -149,9 +144,46 @@ failure. A terminal transport or decode failure stops instead of skipping.
   from the system tray; reopen it from the tray icon and quit from the tray
   menu or Ctrl+Q. On macOS you can also reopen it from the Dock. Settings can
   turn this off.
-- **Play requests show their progress.** A pressed play button spins until
-  Spotify responds.
+- **Play requests show their progress.** The player shows activity while
+  playback starts.
 - **Common actions have shortcuts.** Space plays and pauses (even when a button has focus), Ctrl+F or `/`
   searches, and `Q` opens the queue. Ctrl+/ shows the full list.
 - **Rows and cards have context menus.** Right-click a song, playlist, album,
   or artist to see actions such as queue, save, add to playlist, and copy link.
+
+## Build from source
+
+Use [Rust](https://rustup.rs) 1.95 or newer. On Linux, first install the
+packages for desktop graphics, audio, and the Spotify sign-in webview.
+On Arch:
+
+```sh
+sudo pacman -S --needed alsa-lib libpulse libxkbcommon wayland webkit2gtk-4.1 gtk3 dbus
+```
+
+On Debian or Ubuntu:
+
+```sh
+sudo apt install libasound2-dev libpulse-dev libxkbcommon-dev libwayland-dev \
+  libgl1-mesa-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev
+```
+
+Then build and install Oxidify:
+
+```sh
+git clone https://github.com/Master0fFate/oxidify
+cd oxidify
+cargo install --path .
+```
+
+A desktop entry ships in `packaging/applications/oxidify.desktop`.
+
+## Fonts for more languages
+
+Oxidify uses system fonts for scripts that its interface font does not
+cover, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai, and Indic
+scripts. macOS and Windows include fonts for the common cases. On Linux,
+install `noto-fonts` and `noto-fonts-cjk` (Arch) or `fonts-noto` and
+`fonts-noto-cjk` (Debian or Ubuntu) if titles appear as empty boxes.
+
+![Japanese, Chinese, and Korean titles in a playlist]({{ '/assets/images/scripts.png' | relative_url }}){: width="2131" height="1108" }

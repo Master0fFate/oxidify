@@ -8,6 +8,9 @@ playing music through [librespot](https://github.com/librespot-org/librespot).
 It runs on Linux, macOS, and Windows, starts in well under a second, and
 draws its interface natively with egui.
 
+**[Download Oxidify](https://master0ffate.github.io/oxidify/download/)** for
+Linux, macOS, or Windows, with installation instructions and checksums.
+
 Oxidify is derived from
 [Fastpotify](https://github.com/crmne/fastpotify) and keeps its familiar
 layout, library access, and Spotify Connect receiver in one desktop

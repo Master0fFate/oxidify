@@ -224,8 +224,8 @@ YouTube thumbnails to squares for matched songs and the player. Once a song has
 played, its artwork stays in the playlist even if you haven’t saved a
 match. Removing a song or playlist clears its unused cached thumbnails;
 other playlists that use the same picture keep it. With Spotify Connect,
-songs that have a Spotify link play on your Spotify device; songs without
-one play in alternate local audio mode.
+only songs with a Spotify link play on your Spotify device. Switch to alternate
+local audio to play recordings without Spotify links.
 
 Spotify picker imports use the cover from the library listing when available;
 link imports read it with the playlist metadata. Oxidify accepts only approved
@@ -235,8 +235,9 @@ the saved Spotify cover is kept.
 Use the pencil on the playlist cover to choose a JPG, PNG, WebP or BMP
 file. Oxidify saves a square copy on this device and shows it on the playlist
 page and in Your Library. **Remove custom cover** in the **More** menu
-returns to the Spotify cover if one is available, or to the default icon.
-Custom covers aren’t uploaded or changed by refreshing from Spotify.
+restores the playlist’s imported cover if available. YouTube imports can also
+use the first saved recording’s thumbnail. If there is no cover, Oxidify shows
+the default icon. Custom covers aren’t uploaded or changed by refreshing from Spotify.
 
 For a playlist you already imported, choose **More → Refresh artwork** to
 retry failed thumbnails and look for recordings for unmatched songs. It
@@ -359,7 +360,7 @@ Once connected, it appears as an ordinary Spotify Connect device and playback
 moves to it.
 
 This uses the credential stored for playing on this computer, so enable
-playback here first (see [Getting Started](/getting-started/)). Receivers
+playback here first (see [Getting Started]({{ '/getting-started/' | relative_url }})). Receivers
 that ask for a different kind of login are not connected this way yet.
 
 ## Lyrics
@@ -380,7 +381,7 @@ Otherwise, or when Spotify has no lyrics for a track, it uses
 [LRCLIB](https://lrclib.net), an open database that needs no account. Podcasts
 and tracks without a transcription show an unavailable message.
 
-![The lyrics panel beside a playlist, following the song](/assets/images/lyrics.png)
+![The lyrics panel beside a playlist, following the song]({{ '/assets/images/lyrics.png' | relative_url }}){: width="2131" height="1108" }
 
 ## The Winamp mini player
 
@@ -391,7 +392,7 @@ the [Winamp Skin Museum](https://skins.webamp.org) keeps tens of thousands.
 There is one window at a time; the logo in the skin's corner, Eject, or
 Ctrl+M again brings the big window back where it was.
 
-![The mini player wearing the built-in skin](/assets/images/winamp.png)
+![The mini player wearing the built-in skin]({{ '/assets/images/winamp.png' | relative_url }}){: width="550" height="232" }
 
 Drop a `.wsz` on either window and Oxidify copies it into its skins
 folder and puts it on. Settings lists every skin in that folder, with the

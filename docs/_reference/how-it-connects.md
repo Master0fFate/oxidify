@@ -122,7 +122,7 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
 ## What the client stores
 
 - The shared and personal Web API refresh tokens and librespot's reusable credential, owner-only,
-  in the state directory ([where](/settings-and-files/)). Playback connections
+  in the state directory ([where]({{ '/settings-and-files/' | relative_url }})). Playback connections
   stage reusable credentials in a separate `.playback-*` directory under the
   credentials directory, removed when the attempt ends. Only a result from
   the current sign-in can replace the saved playback credential; sign-out

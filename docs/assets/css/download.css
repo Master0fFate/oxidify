@@ -1,0 +1,120 @@
+.vp-doc .oxidify-download {
+  overflow-wrap: anywhere;
+}
+
+.vp-doc:has(> .oxidify-download) > .vp-doc-header:not(:has(> h1)) {
+  margin: 12px 12px 8px 16px;
+}
+
+@media (max-width: 520px) {
+  .vp-doc:has(> .oxidify-download) > .vp-doc-header:not(:has(> h1)) {
+    float: none;
+    margin: 0 0 8px;
+  }
+}
+
+.oxidify-download .download-intro {
+  padding: clamp(16px, 4vw, 32px);
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+}
+
+.vp-doc .download-intro h1 {
+  margin: 0;
+  font-size: clamp(2rem, 1.6rem + 2.5vw, 3rem);
+  line-height: 1.08;
+}
+
+.vp-doc .download-intro p {
+  margin: 12px 0 20px;
+  color: var(--vp-c-text-2);
+}
+
+.oxidify-download .download-platforms,
+.oxidify-download .download-options,
+.oxidify-download .download-release {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vp-doc .download-platforms a,
+.vp-doc .download-options a {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--vp-c-brand-1);
+  border-radius: 8px;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-bg);
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.vp-doc .download-platforms a {
+  color: var(--vp-c-bg);
+  background: var(--vp-c-brand-1);
+}
+
+.vp-doc .download-platforms a:hover {
+  color: var(--vp-c-bg);
+  text-decoration: underline;
+}
+
+.vp-doc .download-options a:hover {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  text-decoration: underline;
+}
+
+.vp-doc .download-options-secondary a {
+  color: var(--vp-c-text-1);
+  border-color: var(--vp-c-text-2);
+}
+
+.oxidify-download .download-options span {
+  color: var(--vp-c-text-2);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.oxidify-download .download-release {
+  align-items: baseline;
+  column-gap: 16px;
+  row-gap: 0;
+  margin-top: 20px;
+  padding-top: 8px;
+  border-top: 1px solid var(--vp-c-divider);
+  font-size: 0.875rem;
+}
+
+.oxidify-download .download-release a,
+.oxidify-download .download-next a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.vp-doc .download-next {
+  margin: 8px 0 0;
+}
+
+.oxidify-download a:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 3px;
+}
+
+.vp-doc .oxidify-download h2,
+.vp-doc .oxidify-download h3 {
+  scroll-margin-top: calc(var(--vp-nav-height) + 56px);
+}
+
+.vp-doc .oxidify-download h2:target {
+  color: var(--vp-c-brand-1);
+}

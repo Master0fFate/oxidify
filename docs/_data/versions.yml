@@ -2,7 +2,7 @@ current: v1.2.0
 items:
   - id: v1.2.0
     title: v1.2.0 (latest)
-    url: /download/
+    url: download/
   - title: All releases
     url: https://github.com/Master0fFate/oxidify/releases
     external: true
