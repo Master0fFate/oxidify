@@ -353,6 +353,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "device name",
             "piped",
             "yt-dlp",
+            "youtube playlist import",
             "youtube cookies",
             "match score",
             "gapless",
@@ -506,10 +507,45 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
+            let ytdlp_error = crate::alternate::ytdlp_path_notice(&app.settings.ytdlp_path);
+            search_row(
+                ui,
+                &query,
+                &palette,
+                "yt-dlp path",
+                ytdlp_error.as_deref().unwrap_or(
+                    if crate::alternate::has_bundled_ytdlp() {
+                        "Used for YouTube playlist import and alternate local audio. A strictly newer yt-dlp at this path or on PATH takes precedence over the bundled version. Oxidify never downloads yt-dlp at runtime or sends Spotify tokens to it."
+                    } else {
+                        "Used for YouTube playlist import and alternate local audio. Blank uses yt-dlp on PATH. This build has no bundled yt-dlp. Oxidify never downloads yt-dlp at runtime or sends Spotify tokens to it."
+                    },
+                ),
+                |ui| {
+                    let response = Frame::new()
+                        .fill(palette.surface)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.settings.ytdlp_path)
+                                    .hint_text(
+                                        egui::RichText::new("yt-dlp on PATH").color(palette.dim),
+                                    )
+                                    .font(theme::regular(13.0))
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(220.0),
+                            )
+                        })
+                        .inner;
+                    if response.changed() {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
             if app.settings.playback_backend == PlaybackBackend::Alternate {
                 let piped_error =
                     crate::alternate::validate_piped_base(&app.settings.piped_api_base).err();
-                let ytdlp_error = crate::alternate::ytdlp_path_notice(&app.settings.ytdlp_path);
                 search_row(
                 ui,
                 &query,
@@ -529,41 +565,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     .hint_text(
                                         egui::RichText::new("https://piped.example")
                                             .color(palette.dim),
-                                    )
-                                    .font(theme::regular(13.0))
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(220.0),
-                            )
-                        })
-                        .inner;
-                    if response.changed() {
-                        changed = true;
-                        playback_dirty = true;
-                    }
-                },
-            );
-                search_row(
-                ui,
-                &query,
-                &palette,
-                "yt-dlp path",
-                ytdlp_error.as_deref().unwrap_or(
-                    if crate::alternate::has_bundled_ytdlp() {
-                        "Resolves the audio stream and searches when the others find no match. Oxidify extracts an official pinned yt-dlp locally and never downloads it at runtime. A strictly newer installed yt-dlp (this path or PATH) wins. Spotify tokens are never sent to it."
-                    } else {
-                        "Resolves the audio stream and searches when the others find no match. Blank uses yt-dlp on PATH. This build has no bundled yt-dlp. Oxidify never downloads yt-dlp at runtime and never sends Spotify tokens to it."
-                    },
-                ),
-                |ui| {
-                    let response = Frame::new()
-                        .fill(palette.surface)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.settings.ytdlp_path)
-                                    .hint_text(
-                                        egui::RichText::new("yt-dlp on PATH").color(palette.dim),
                                     )
                                     .font(theme::regular(13.0))
                                     .frame(egui::Frame::NONE)

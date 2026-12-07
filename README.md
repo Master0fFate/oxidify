@@ -317,9 +317,11 @@ before they expire, in a bounded file in the state directory. HTTP range fetch s
 headers and seeks into undownloaded regions; the rest of the file is not
 pulled unless you listen or seek there. Release builds
 embed one official pinned `yt-dlp` executable, extract it into the local state
-directory, and never download it at runtime. A user-installed `yt-dlp` is used
-only when its version is strictly newer than the pin. Spotify tokens are never
-sent to those tools, and the result is not Spotify audio.
+directory, and never download it at runtime. A user-installed `yt-dlp` replaces
+that bundle only when its version is strictly newer than the pin. The
+**yt-dlp path** setting is available with either audio source because YouTube
+playlist import uses it too. Spotify tokens are never sent to those tools, and
+the result is not Spotify audio.
 Some YouTube audio URLs need a JavaScript runtime, especially when signed in.
 Windows installers released after v1.2.0 include a private copy of Node.js for
 yt-dlp. Setup installs it offline alongside Oxidify without changing PATH.

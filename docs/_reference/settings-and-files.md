@@ -110,13 +110,20 @@ is copied to `settings.json.bad` next to it first. Its main fields are:
 | `local_playlists` | empty | Playlist names, tracks, Spotify source IDs, and selected YouTube Music matches saved on this device |
 | `playback_backend` | `spotify` | `spotify` (Connect / librespot) or `alternate` |
 | `piped_api_base` | empty | Optional Piped-compatible YouTube fallback |
-| `ytdlp_path` | empty | A user yt-dlp, used only if strictly newer than the official pin |
+| `ytdlp_path` | empty | Path to a user-installed yt-dlp for YouTube playlist import and alternate local audio. It replaces a bundled version only if strictly newer. |
 | `alternate_min_score` | `0.55` | Minimum match score; weaker hits are never played |
 | `alternate_skip_on_miss` | `true` | Skip forward when no match meets the score. Transient network errors retry; terminal transport and decode failures stop instead of skipping. |
 | `proxy_mode` | `system` | `system` (environment and platform settings), `off` (direct, always), `http`, or `socks5` |
 | `proxy_host` | empty | Host name or IP of a manual proxy, without scheme or port |
 | `proxy_port` | empty | Port of the manual proxy |
 | `proxy_username` | empty | Optional user for the Web API through the manual proxy |
+
+### yt-dlp path
+
+In **Settings → Playback on this computer**, set **yt-dlp path** and choose
+**Apply and restart playback**. The field is available with either audio
+source, including in signed-out local mode. YouTube playlist import uses
+this path, not the separate Piped API base URL.
 
 ### Proxy settings
 
