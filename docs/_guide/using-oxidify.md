@@ -153,9 +153,11 @@ For YouTube or YouTube Music, choose **Import a YouTube playlist**. Open the
 public or unlisted playlist itself and copy its `…/playlist?list=…` link, not
 an individual video’s link. Paste one link per line. Oxidify saves each playlist
 separately, preserves the order and video IDs (including repeats), and skips
-unavailable entries that YouTube identifies. Real playlist artwork is used
-when available, and you can override it with your own cover. These recordings
-can play in alternate local audio without a match search. Lyrics use the
+unavailable entries that YouTube identifies. Oxidify uses the playlist’s
+own artwork when available, or the first available recording’s thumbnail
+otherwise. Your custom cover takes precedence. The same fallback applies to
+existing YouTube imports. These recordings can play in alternate local
+audio without a match search. Lyrics use the
 available song metadata and may not be found for every recording.
 
 Paste playlist links separately from song links or text, and import Spotify

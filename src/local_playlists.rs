@@ -344,11 +344,17 @@ impl LocalPlaylist {
             })
             .or_else(|| {
                 let source = self.youtube_source.as_ref()?;
-                crate::images::youtube_playlist_cover(
-                    source.cover.as_deref()?,
-                    Some(&source.playlist_id),
-                )
-                .map(Into::into)
+                source
+                    .cover
+                    .as_deref()
+                    .and_then(|url| {
+                        crate::images::youtube_playlist_cover(url, Some(&source.playlist_id))
+                    })
+                    .map(Into::into)
+                    .or_else(|| {
+                        let video = self.tracks.iter().find_map(LocalPlaylistTrack::recording)?;
+                        crate::images::youtube_thumbnail_url(&video.id)
+                    })
             })
     }
 

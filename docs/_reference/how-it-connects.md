@@ -84,8 +84,9 @@ in that metadata. Oxidify saves the returned IDs as exact recordings and
 makes no matching or replacement pass. For lyrics it uses the title, artist
 or uploader, and duration when available, through the existing LRCLIB path.
 Playlist-level artwork from approved YouTube thumbnail hosts is fetched
-without credentials and cached as artwork. A per-video thumbnail is not stored
-as imported playlist artwork, and a user-selected custom cover takes precedence.
+without credentials and cached as artwork. If no playlist cover is available,
+Oxidify displays the first available recording’s public thumbnail through
+the existing thumbnail cache. A user-selected custom cover takes precedence.
 
 **Find matches** searches YouTube with song titles, artists, and durations
 when known; after a Spotify import it starts on its own. Searches run three
