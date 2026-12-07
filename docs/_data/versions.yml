@@ -1,8 +1,7 @@
-current: v1.0.9
-prerelease: v1.1.0
+current: v1.2.0
 items:
-  - id: v1.0.9
-    title: v1.0.9 (latest)
+  - id: v1.2.0
+    title: v1.2.0 (latest)
     url: /download/
   - title: All releases
     url: https://github.com/Master0fFate/oxidify/releases

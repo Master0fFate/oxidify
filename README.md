@@ -211,10 +211,9 @@ never writes back to them.
 
 ## Use Oxidify with Spotify Free
 
-Oxidify opens to Home without requiring a Spotify connection. In the 1.1.0
-prerelease, if you open Spotify web import from Home on your first launch,
-**Continue without Spotify** takes you straight back to Home without signing
-in or importing anything. You can import later through **Your Library →
+Oxidify opens to Home without requiring a Spotify connection. If you open
+Spotify web import from Home on your first launch, **Continue without Spotify**
+takes you straight back to Home without signing in or importing anything. You can import later through **Your Library →
 Import playlists** (expand the sidebar if it is collapsed). To reopen the
 setup screen from Settings, choose **About → Back to onboarding**.
 
