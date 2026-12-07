@@ -4,7 +4,7 @@
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2, vec2};
 
-use crate::api::models::{PlayableItem, pick_image};
+use crate::api::models::pick_image;
 use crate::app::{App, NowPlaying};
 use crate::model::{Action, Loadable, Page, RowContext};
 use crate::theme::{self, Icon};
