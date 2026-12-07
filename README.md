@@ -320,15 +320,20 @@ embed one official pinned `yt-dlp` executable, extract it into the local state
 directory, and never download it at runtime. A user-installed `yt-dlp` is used
 only when its version is strictly newer than the pin. Spotify tokens are never
 sent to those tools, and the result is not Spotify audio.
-Install [Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
-on your PATH for full YouTube format support through yt-dlp.
-If YouTube makes yt-dlp confirm it is not a bot, Settings → YouTube cookies
-takes a `cookies.txt` (Netscape format) exported from a browser signed in to
-YouTube: paste its path or drop the file on the Settings page. Only its
+Some YouTube audio URLs need a JavaScript runtime, especially when signed in.
+Install [Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/)
+or [Node.js 22+](https://nodejs.org/en/download/) on your PATH, then restart
+Oxidify. The bundled yt-dlp includes the challenge scripts; if you use your
+own yt-dlp, make sure it [includes them too](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+If YouTube prompts for sign-in or age verification, confirm the video plays
+in your signed-in browser first. Settings → YouTube cookies accepts a
+`cookies.txt` (Netscape format) exported from that browser: paste its path
+or drop the file on the Settings page. Only its
 youtube.com cookies are kept, owner-only, in the credentials directory. Each
-yt-dlp run gets its own copy in an owner-only scratch folder, deleted when the
-run ends, and anything a cut-short run leaves there is cleared the next time
-alternate playback starts. Spotify, native search and Piped never see them.
+yt-dlp search or stream lookup gets its own copy in an owner-only scratch
+folder, deleted when the run ends; any copy left behind is cleared the next
+time alternate playback starts. Spotify, native search, Piped and YouTube
+playlist import never get them.
 YouTube rotates the cookies of an open browser session, so an export from a
 private window that you then close tends to keep working longer. You are responsible
 for the endpoint and any binary you run, and for their terms of use. Nothing

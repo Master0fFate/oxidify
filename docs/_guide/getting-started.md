@@ -119,18 +119,22 @@ When connected, the app still uses the Spotify Web API for your library and
 search. For Spotify tracks, Oxidify searches YouTube and any Piped endpoint
 you add in Settings for third-party recordings. yt-dlp and optional Piped
 resolve audio streams; yt-dlp can also search if no match qualifies, except
-when native YouTube search hits a rate limit. If YouTube makes yt-dlp confirm it is not a bot, add a
-`cookies.txt` from a browser signed in to YouTube under Settings → YouTube
-cookies; only yt-dlp gets them.
+when native YouTube search hits a rate limit. If YouTube prompts for sign-in
+or age verification, first check that the video plays in your signed-in
+browser. Then add an exported `cookies.txt` under Settings → YouTube cookies;
+only yt-dlp gets them.
 
 That mode is not Spotify Connect, not Spotify audio, and not a way to bypass
 DRM. Oxidify does not ship a Piped instance. It does embed an official pinned
 yt-dlp build in each supported release binary, extracts it into the local state
 directory, and never downloads yt-dlp at runtime. A yt-dlp you installed is
 preferred over the bundle only when it is strictly newer. Install
-[Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
-on your PATH to help yt-dlp resolve some YouTube streams. Alternate audio plays
-AAC/M4A or MP3, not Opus/WebM. You are responsible
+[Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/) or
+[Node.js 22+](https://nodejs.org/en/download/) on your PATH and restart Oxidify
+if yt-dlp cannot resolve YouTube audio. Some streams need a JavaScript runtime,
+especially when signed in. If you use your own yt-dlp, check that it
+[includes the challenge scripts](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+Alternate audio plays AAC/M4A or MP3, not Opus/WebM. You are responsible
 for provider endpoints, binaries, and terms. Podcasts are not supported. A weak match is never played; you
 can choose to skip to the next track instead. Playback starts as soon as the
 audio headers are in. An M4A file with metadata at the end may wait until download

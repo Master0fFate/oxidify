@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -45,6 +46,13 @@ pub struct YtDlp {
     scratch_dir: PathBuf,
     cookies: PathBuf,
     proxy: ProxyRoute,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Search,
+    Stream,
+    Playlist,
 }
 
 #[derive(Clone)]
@@ -111,7 +119,7 @@ impl YtDlp {
                     &format!("ytsearch8:{query}"),
                 ],
                 SEARCH_TIMEOUT,
-                true,
+                Operation::Search,
             )
             .await?;
         parse_search_json(&stdout)
@@ -139,7 +147,7 @@ impl YtDlp {
                     url,
                 ],
                 PLAYLIST_TIMEOUT,
-                false,
+                Operation::Playlist,
             )
             .await?;
         parse_playlist(&stdout, id)
@@ -165,21 +173,25 @@ impl YtDlp {
                     url,
                 ],
                 STREAM_TIMEOUT,
-                true,
+                Operation::Stream,
             )
             .await?;
         parse_format_json(&stdout)
     }
 
-    async fn run(&self, args: &[&str], timeout: Duration, use_cookies: bool) -> Result<String> {
-        let cookies = if use_cookies {
-            let stored = self.cookies.clone();
-            tokio::task::spawn_blocking(move || RunCookies::copy(&stored))
-                .await
-                .ok()
-                .flatten()
+    async fn run(&self, args: &[&str], timeout: Duration, operation: Operation) -> Result<String> {
+        let (cookies, node) = if operation == Operation::Playlist {
+            (None, None)
         } else {
-            None
+            let stored = self.cookies.clone();
+            tokio::task::spawn_blocking(move || {
+                let node = (operation == Operation::Stream)
+                    .then(node_runtime)
+                    .flatten();
+                (RunCookies::copy(&stored), node)
+            })
+            .await
+            .unwrap_or_default()
         };
         let mut command = Command::new(&self.binary);
         command
@@ -188,13 +200,18 @@ impl YtDlp {
             .env("TMPDIR", &self.scratch_dir)
             .env("DENO_NO_UPDATE_CHECK", "1")
             .env_remove("OTEL_DENO")
-            .args([
-                "--ignore-config",
-                "--no-update",
-                "--no-warnings",
-                "--cache-dir",
-            ])
+            .args(["--ignore-config", "--no-update", "--cache-dir"])
             .arg(&self.cache_dir);
+        if let Some(node) = node {
+            command
+                .arg("--js-runtimes")
+                .arg(node)
+                .env_remove("NODE_OPTIONS")
+                .env_remove("NODE_PATH");
+        }
+        if operation != Operation::Stream {
+            command.arg("--no-warnings");
+        }
         match &self.proxy {
             ProxyRoute::Inherit => {}
             ProxyRoute::Direct => {
@@ -217,8 +234,32 @@ impl YtDlp {
             command.arg("--cookies").arg(cookies.path());
         }
         command.args(args);
-        capture(command, timeout, use_cookies, cookies.is_some()).await
+        capture(command, timeout, operation, cookies.is_some()).await
     }
+}
+
+fn node_runtime() -> Option<OsString> {
+    let path = std::env::var_os("PATH")?;
+    let executable = if cfg!(windows) { "node.exe" } else { "node" };
+    let node = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(executable))
+        .find(|candidate| {
+            let Ok(metadata) = candidate.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        })?;
+    let mut runtime = OsString::from("node:");
+    runtime.push(node);
+    Some(runtime)
 }
 
 fn sanitize_query(query: &str) -> String {
@@ -234,7 +275,7 @@ fn sanitize_query(query: &str) -> String {
 async fn capture(
     mut command: Command,
     timeout: Duration,
-    use_cookies: bool,
+    operation: Operation,
     with_cookies: bool,
 ) -> Result<String> {
     command
@@ -314,8 +355,19 @@ async fn capture(
         .map_err(|_| anyhow!("yt-dlp timed out"))??;
     if !status.success() {
         let err = String::from_utf8_lossy(&err_buf);
-        if err.contains("Sign in to confirm") && err.contains("not a bot") {
-            anyhow::bail!(if !use_cookies {
+        let detail = if operation == Operation::Stream {
+            err.lines().rev().find(|line| line.starts_with("ERROR:"))
+        } else {
+            err.lines().rev().find(|line| !line.trim().is_empty())
+        }
+        .unwrap_or("no error text");
+        let bot_check = if operation == Operation::Stream {
+            detail
+        } else {
+            &err
+        };
+        if bot_check.contains("Sign in to confirm") && bot_check.contains("not a bot") {
+            anyhow::bail!(if operation == Operation::Playlist {
                 "YouTube did not allow this playlist to be read without signing in."
             } else if with_cookies {
                 "YouTube did not accept the saved cookies. Add fresh ones in Settings."
@@ -323,11 +375,30 @@ async fn capture(
                 "YouTube wants a signed-in check. Add YouTube cookies in Settings."
             });
         }
-        let detail = err
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("no error text");
+        if operation == Operation::Stream {
+            if detail.contains("Sign in to confirm your age") {
+                anyhow::bail!(if with_cookies {
+                    "YouTube still requires age verification. Confirm the video plays in your signed-in browser, then add fresh cookies in Settings."
+                } else {
+                    "YouTube requires age verification. If the video plays in your signed-in browser, add YouTube cookies in Settings."
+                });
+            }
+            if detail.contains("Requested format is not available") {
+                if err.contains("Signature solving failed")
+                    || err.contains("n challenge solving failed")
+                {
+                    anyhow::bail!(
+                        "yt-dlp could not solve YouTube's format challenge. Install Deno 2.3+ or Node.js 22+ on PATH and restart Oxidify. If you use your own yt-dlp, check that it includes the challenge scripts."
+                    );
+                }
+                anyhow::bail!("YouTube did not provide a playable AAC/M4A or MP3 stream.");
+            }
+            if with_cookies {
+                anyhow::bail!(
+                    "yt-dlp could not resolve YouTube audio using the saved cookies. Check that the video plays in your signed-in browser."
+                );
+            }
+        }
         anyhow::bail!("yt-dlp failed: {detail}");
     }
     String::from_utf8(buf).context("yt-dlp output was not UTF-8")

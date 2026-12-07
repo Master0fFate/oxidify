@@ -196,13 +196,14 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   native YouTube search reports a rate limit; Oxidify does not retry that search
   through yt-dlp. Native search skips results without a usable duration, which
   can include live or upcoming videos. Spotify tokens are never sent to an
-  alternate provider. yt-dlp is never downloaded at runtime. Its YouTube
-  extractor can run Deno 2.3 or later from your PATH. Oxidify disables Deno's
-  update check and telemetry for that process. YouTube cookies
-  added in Settings stay in the credentials directory; each yt-dlp run gets
-  its own copy in an owner-only scratch folder, deleted when the run ends or,
-  if the run is cut short, when alternate playback next starts. No other
-  request carries them.
+  alternate provider. yt-dlp is never downloaded at runtime. For YouTube
+  stream lookup, its extractor can use Deno 2.3+ or fall back to Node.js 22+
+  from your PATH. Oxidify disables Deno's update check and telemetry for that
+  process and does not enable remote downloads of challenge scripts. YouTube
+  cookies added in Settings stay in the credentials directory. Each yt-dlp
+  search or stream lookup gets its own copy in an owner-only scratch folder,
+  deleted when the run ends or, if the run is cut short, when alternate
+  playback next starts. No other request carries them.
 
 ## Refreshing a page
 
