@@ -190,7 +190,10 @@ what went wrong; choose **Find matches** to try again. Open **Recordings** to
 see saved matches and songs that need attention. Click **Choose recording**
 next to a song to open its suggestions, then **Use this recording** to save
 one or **Skip for now** to return later. Choose **View recording** to check or
-replace a saved match. Spotify track links pasted from **Your Library**
+replace a saved match. The **Saved recording** dialog shows the full YouTube
+Music URL for the saved video, even if it won’t play in Oxidify. Click the
+URL to open it in your browser, or choose **Copy link**.
+Spotify track links pasted from **Your Library**
 show titles as Spotify returns them, without waiting for the recording search.
 If an older import still shows **Spotify track**, use
 **Recordings → Find matches** to retry. When Spotify supplies only the

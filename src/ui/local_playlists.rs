@@ -2810,7 +2810,7 @@ fn review_card(
         }) {
             secondary(ui, palette, recording_label);
             secondary(ui, palette, candidate_text(current));
-            if theme::pill_button(ui, palette, clear_label, false).clicked() {
+            if saved_recording_controls(ui, palette, current, clear_label, actions) {
                 clear_recording(panel, actions, playlist, index);
             }
         } else if candidates.is_empty() {
@@ -2821,16 +2821,16 @@ fn review_card(
             );
         }
         for (candidate, choice) in candidates.iter().enumerate() {
-            let current = selected.is_some_and(|selected| selected.id == choice.id);
+            let current = selected.filter(|selected| selected.id == choice.id);
             Frame::new()
-                .fill(if current {
+                .fill(if current.is_some() {
                     palette.surface
                 } else {
                     palette.window
                 })
                 .stroke(Stroke::new(
                     1.0,
-                    if current {
+                    if current.is_some() {
                         palette.accent
                     } else {
                         palette.outline
@@ -2843,13 +2843,15 @@ fn review_card(
                     ui.spacing_mut().item_spacing.y = 6.0;
                     wrapped(ui, &choice.title, theme::semibold(13.0), palette.text);
                     secondary(ui, palette, candidate_details(choice));
+                    if let Some(current) = current {
+                        secondary(ui, palette, recording_label);
+                        if saved_recording_controls(ui, palette, current, clear_label, actions) {
+                            clear_recording(panel, actions, playlist, index);
+                        }
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui| {
-                        if current {
-                            secondary(ui, palette, recording_label);
-                            if theme::pill_button(ui, palette, clear_label, false).clicked() {
-                                clear_recording(panel, actions, playlist, index);
-                            }
-                        } else if theme::pill_button(
+                        if theme::pill_button(
                             ui,
                             palette,
                             if selected.is_some() {
@@ -2968,6 +2970,39 @@ fn candidate_text(candidate: &Candidate) -> String {
     } else {
         format!("{} · {}", candidate.title, candidate.uploader)
     }
+}
+
+fn saved_recording_controls(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    recording: &Candidate,
+    clear_label: &str,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let url = youtube_music_url(&recording.id);
+    if let Some(url) = &url
+        && ui
+            .link(
+                egui::RichText::new(url)
+                    .font(theme::regular(13.0))
+                    .color(palette.accent)
+                    .underline(),
+            )
+            .clicked()
+    {
+        actions.push(Action::OpenUrl(url.clone()));
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(url) = url {
+            let copy = theme::pill_button(ui, palette, "Copy link", false);
+            copy.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy link"));
+            if copy.clicked() {
+                actions.push(Action::CopyLink(url));
+            }
+        }
+        theme::pill_button(ui, palette, clear_label, false).clicked()
+    })
+    .inner
 }
 
 fn candidate_details(candidate: &Candidate) -> String {

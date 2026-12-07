@@ -249,7 +249,9 @@ playlists in Oxidify:
 Your playlists appear under **Your Library**, marked **Imported**. Choose
 **Play** to listen through alternate local audio (not Spotify streaming),
 and open **Recordings** to check a match or save eligible suggestions
-as a group. For a missing song, choose **Add recording** and check a pasted
+as a group. **View recording** shows the saved video’s YouTube Music URL:
+click it to open it, or use **Copy link**, even if playback fails.
+For a missing song, choose **Add recording** and check a pasted
 YouTube Music or YouTube video link before saving it. Oxidify ignores title
 labels such as **HD** and **Remastered** but keeps live takes and remixes
 separate. The video title can supply the artist credits for a label upload,
