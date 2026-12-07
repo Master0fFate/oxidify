@@ -265,6 +265,25 @@ fn open_panel(ctx: &egui::Context, screen: Screen, from_detail: bool) {
     ctx.request_repaint();
 }
 
+fn detail_state_id(id: u64) -> egui::Id {
+    egui::Id::unique(("imported-playlist-detail", id))
+}
+
+pub(crate) fn note_refresh_requested(ctx: &egui::Context, id: u64) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<DetailState>(detail_state_id(id))
+            .refresh = true;
+        #[cfg(feature = "demo")]
+        if let Some(mut panel) = data.get_temp::<Panel>(modal_id())
+            && matches!(panel.screen, Screen::Saved)
+            && panel.legacy_selected == Some(id)
+        {
+            panel.refresh = Some(id);
+            data.insert_temp(modal_id(), panel);
+        }
+    });
+}
+
 pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
     let palette = app.palette;
     let Some(playlist_index) = app.settings.local_playlists.iter().position(|p| p.id == id) else {
@@ -313,7 +332,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
         app.actions.push(Action::ChooseLocalPlaylistCover(id));
     }
 
-    let state_id = egui::Id::unique(("imported-playlist-detail", id));
+    let state_id = detail_state_id(id);
     let mut state = ui
         .data_mut(|data| data.remove_temp::<DetailState>(state_id))
         .unwrap_or_default();
@@ -646,7 +665,6 @@ fn detail_menu(
                 editable && enabled,
             )
         {
-            state.refresh = true;
             actions.push(Action::ImportSpotifyPlaylist {
                 id: source.playlist_id.clone(),
                 refresh: Some(playlist.id),
@@ -2168,7 +2186,6 @@ fn saved_playlists(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea, p
                         can_refresh && !import_pending && !matching,
                     )
                 {
-                    panel.refresh = Some(id);
                     actions.push(Action::ImportSpotifyPlaylist {
                         id: source.playlist_id.clone(),
                         refresh: Some(id),

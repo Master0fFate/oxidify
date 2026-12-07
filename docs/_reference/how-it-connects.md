@@ -66,7 +66,9 @@ limits item access to playlists owned by or shared for collaboration with the
 connected account, even when it exposes a public playlist’s metadata.
 Spotify cover URLs can expire; a custom cover does not depend on them.
 **Refresh from Spotify** uses those IDs to update the copy when connected
-through the same account’s Spotify developer app or web import session. Both routes use the cover in the
+through the same account’s Spotify developer app or web import session. Replacing
+an existing copy requires confirmation before any playlist request is sent;
+local-only songs and song-order edits are not merged. Both routes use the cover in the
 current library listing or direct playlist metadata for link imports, if available,
 and retain the saved cover when it is not. Web import accepts cover URLs only from HTTPS subdomains of `scdn.co`, `spotifycdn.com`, or `spotifycdn.net`. Artwork requests carry no Spotify credentials. Spotify grants stay in
 the credentials directory. Pasting a track list or an export reads the

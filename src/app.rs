@@ -3178,7 +3178,12 @@ impl App {
         self.last_playlist_link_import = Some((batch.request, result));
     }
 
-    fn start_spotify_playlist_import(&mut self, id: String, refresh: Option<u64>) {
+    fn start_spotify_playlist_import(
+        &mut self,
+        id: String,
+        refresh: Option<u64>,
+        confirmed: Option<SpotifyPlaylistSource>,
+    ) {
         if self.offline
             || self.spotify_playlist_import.is_some()
             || self.playlist_link_import.is_some()
@@ -3234,6 +3239,23 @@ impl App {
             self.local_playlist_error = Some(format!(
                 "You can save up to {MAX_PLAYLISTS} local playlists."
             ));
+            return;
+        }
+
+        if let Some(saved) = saved {
+            match confirmed {
+                None => {
+                    self.dialog = Some(Dialog::ConfirmRefreshLocalPlaylist {
+                        id: saved.id,
+                        name: saved.name.clone(),
+                        source,
+                    });
+                    return;
+                }
+                Some(confirmed) if confirmed == source && refresh == replace => {}
+                Some(_) => return,
+            }
+        } else if confirmed.is_some() {
             return;
         }
 
@@ -7830,7 +7852,20 @@ impl App {
                 self.open_spotify_playlist_picker(ctx);
             }
             Action::ImportSpotifyPlaylist { id, refresh } => {
-                self.start_spotify_playlist_import(id, refresh);
+                self.start_spotify_playlist_import(id, refresh, None);
+            }
+            Action::ConfirmRefreshLocalPlaylist => {
+                if let Some(Dialog::ConfirmRefreshLocalPlaylist { id, source, .. }) =
+                    self.dialog.clone()
+                {
+                    self.dialog = None;
+                    crate::ui::local_playlists::note_refresh_requested(ctx, id);
+                    self.start_spotify_playlist_import(
+                        source.playlist_id.clone(),
+                        Some(id),
+                        Some(source),
+                    );
+                }
             }
             Action::ImportSpotifyExport(text) => self.import_spotify_export(&text),
             Action::ChooseSpotifyExportFile => self.choose_spotify_export_file(ctx),

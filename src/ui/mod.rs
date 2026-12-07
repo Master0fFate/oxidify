@@ -103,6 +103,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             crate::backend::AuthStatus::Connecting | crate::backend::AuthStatus::Starting
         ) || (app.is_connected() && app.user.is_none());
         login::show(app, ui, connecting);
+        if matches!(
+            app.dialog,
+            Some(crate::model::Dialog::ConfirmRefreshLocalPlaylist { .. })
+        ) {
+            dialogs::show(app, ctx);
+        }
         toasts(app, ctx, 20.0);
         return;
     }

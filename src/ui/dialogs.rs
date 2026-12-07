@@ -86,6 +86,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         }
                     });
                 }
+                Dialog::ConfirmRefreshLocalPlaylist { name, .. } => {
+                    theme::text(ui, "Replace local playlist?", theme::bold(20.0), palette.text);
+                    ui.add_space(8.0);
+                    let body = format!("Refreshing “{name}” replaces its local name and song list with the current Spotify version. Local-only songs will be removed, and local removals or changes to song order will be undone. This won’t change the playlist on Spotify.");
+                    ui.add(egui::Label::new(egui::RichText::new(body).font(theme::regular(14.0)).color(palette.secondary)).wrap());
+                    ui.add_space(20.0);
+                    buttons(ui, |ui| {
+                        if theme::pill_button(ui, &palette, "Replace from Spotify", true).clicked() {
+                            app.actions.push(Action::ConfirmRefreshLocalPlaylist);
+                        }
+                        if theme::pill_button(ui, &palette, "Cancel", false).clicked() {
+                            app.actions.push(Action::CloseDialog);
+                        }
+                    });
+                }
                 Dialog::ConfirmRemoveLocalPlaylist { id, name } => {
                     theme::text(ui, "Remove imported playlist?", theme::bold(20.0), palette.text);
                     ui.add_space(8.0);

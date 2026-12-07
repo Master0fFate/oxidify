@@ -732,6 +732,11 @@ pub enum Dialog {
         id: u64,
         name: String,
     },
+    ConfirmRefreshLocalPlaylist {
+        id: u64,
+        name: String,
+        source: crate::local_playlists::SpotifyPlaylistSource,
+    },
     ConfirmAddToPlaylist {
         playlist_id: String,
         playlist_name: String,
@@ -965,6 +970,7 @@ pub enum Action {
         id: String,
         refresh: Option<u64>,
     },
+    ConfirmRefreshLocalPlaylist,
     ImportSpotifyExport(String),
     ChooseSpotifyExportFile,
     ImportLocalPlaylist {
