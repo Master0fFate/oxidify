@@ -325,8 +325,8 @@ YouTube and optional Piped searches share one async HTTP client; the existing
 match score ranks their candidates together. Playable stream URLs come from
 Piped and/or yt-dlp (AAC M4A, itag 140 first, then MP3). rusty_ytdl is search-only:
 it does not decrypt adaptive media URLs. The engine selects direct HTTP
-AAC/M4A or MP3 rather than segmented media manifests, fetches by HTTP range,
-and decodes locally. Playback starts when container headers and
+AAC/M4A or MP3 rather than segmented media manifests (with WAV as a fallback),
+fetches by HTTP range, and decodes locally. Playback starts when container headers and
 the first packets are in (a few frames for MP3; fast-start M4A once `moov`
 is present). Fast-start M4A (`moov` before `mdat`) can start while the rest
 downloads; `moov` at the end waits until the file is complete. Alternate

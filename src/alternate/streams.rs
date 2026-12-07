@@ -77,6 +77,9 @@ fn usable(stream: &AudioStream) -> bool {
     if blob.contains("video/") && !blob.contains("audio/") {
         return false;
     }
+    if blob.contains("mpegurl") || blob.contains("dash+xml") || blob.contains("hls") {
+        return false;
+    }
     if blob.contains("opus")
         || blob.contains("webm")
         || blob.contains("vorbis")

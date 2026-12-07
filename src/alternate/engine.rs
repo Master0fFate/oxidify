@@ -108,6 +108,7 @@ struct CachedMatch {
 #[derive(Clone)]
 struct Prefetched {
     uri: String,
+    token: u64,
     buffer: SharedAudio,
     hint: FormatHint,
     label: String,
@@ -118,6 +119,7 @@ struct Prefetched {
 /// kept on its own.
 struct Spawned {
     uri: Option<String>,
+    token: u64,
     handle: JoinHandle<()>,
 }
 
@@ -429,7 +431,11 @@ impl Engine {
 
     fn spawn_job(&mut self, uri: Option<String>, handle: JoinHandle<()>) {
         self.jobs.retain(|job| !job.handle.is_finished());
-        self.jobs.push(Spawned { uri, handle });
+        self.jobs.push(Spawned {
+            uri,
+            token: self.play_generation,
+            handle,
+        });
     }
 
     fn pending_format_ready(&self) -> Option<Arc<FormatNotify>> {
@@ -858,6 +864,7 @@ impl Engine {
             self.emit();
         }
         if let Some(media) = self.take_recent(&track) {
+            log::debug!("alternate completed audio reused from memory");
             if self.overlap_uri.as_deref() == Some(track.uri.as_str()) {
                 let paused = std::mem::take(&mut self.overlap_paused);
                 let _ = self.session.select_uri(&track.uri, self.overlap_forward);
@@ -980,6 +987,7 @@ impl Engine {
                     self.cache_match(uri.clone(), video_id.clone());
                     self.prefetch = Some(Prefetched {
                         uri,
+                        token,
                         buffer,
                         hint,
                         label,
@@ -998,6 +1006,7 @@ impl Engine {
                 self.play_ready(
                     Prefetched {
                         uri,
+                        token,
                         buffer,
                         hint,
                         label,
@@ -1120,14 +1129,21 @@ impl Engine {
     /// prefetch; the track that is playing is not touched. It is resolved
     /// again, and its miss handled, when it becomes current.
     fn drop_failed_prefetch(&mut self, uri: &str, error: &str) -> bool {
-        if self.prefetch_inflight.as_deref() != Some(uri)
-            || self.overlap_uri.as_deref() == Some(uri)
+        if self.overlap_uri.as_deref() == Some(uri)
             || self.session.current().map(|track| track.uri.as_str()) == Some(uri)
         {
             return false;
         }
+        let inflight = self.prefetch_inflight.as_deref() == Some(uri);
+        let ready = self.prefetch.as_ref().is_some_and(|media| media.uri == uri);
+        if !inflight && !ready {
+            return false;
+        }
         log::info!("alternate prefetch dropped: {error}");
         self.prefetch_inflight = None;
+        if ready && let Some(media) = self.prefetch.take() {
+            media.buffer.cancel();
+        }
         self.abort_job(uri);
         true
     }
@@ -1286,7 +1302,7 @@ impl Engine {
         let job = self
             .jobs
             .iter()
-            .position(|job| job.uri.as_deref() == Some(&media.uri))
+            .position(|job| job.uri.as_deref() == Some(&media.uri) && job.token == media.token)
             .map(|index| self.jobs.swap_remove(index).handle);
         if media.buffer.is_open() && job.is_none() {
             media.buffer.cancel();
@@ -1321,8 +1337,10 @@ impl Engine {
         let index = self.recent_audio.iter().position(|recent| {
             recent.media.uri == track.uri
                 && recent.media.buffer.is_closed()
-                && (!track.selected_direct
-                    || track.video_id.as_deref() == Some(&recent.media.video_id))
+                && track
+                    .video_id
+                    .as_ref()
+                    .is_none_or(|id| id == &recent.media.video_id)
         })?;
         self.recent_audio.remove(index).map(|recent| recent.media)
     }
