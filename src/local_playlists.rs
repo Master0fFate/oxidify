@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::alternate::{Candidate, TrackQuery};
 use crate::api::models::Track;
+pub(crate) use crate::util::valid_spotify_id;
 
 pub(crate) const MAX_TRACKS: usize = 5_000;
 pub(crate) const MAX_PLAYLISTS: usize = 50;
@@ -668,8 +669,13 @@ pub(crate) fn spotify_item_id(input: &str, expected_kind: &str) -> Option<String
     (kind == expected_kind && parts.next().is_none() && valid_spotify_id(id)).then(|| id.to_owned())
 }
 
-pub(crate) fn valid_spotify_id(id: &str) -> bool {
-    id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+pub(crate) fn embedded_local_video_id(uri: &str) -> Option<&str> {
+    let (playlist, row) = uri.strip_prefix("oxidify:local:")?.split_once(':')?;
+    let (row, id) = row.split_once(':')?;
+    (playlist.parse::<u64>().is_ok()
+        && row.parse::<usize>().is_ok()
+        && crate::util::valid_youtube_id(id))
+    .then_some(id)
 }
 
 pub(crate) fn spotify_track_url(id: &str) -> Option<String> {

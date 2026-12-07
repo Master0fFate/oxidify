@@ -285,10 +285,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         ] {
             egui::Popup::context_menu(response)
                 .frame(super::widgets::menu_frame(&palette))
-                .show(|ui| {
-                    let context = app.playing_editable_context(item.uri());
-                    super::widgets::item_menu(ui, app, item, context.as_ref(), None)
-                });
+                .show(|ui| super::widgets::now_playing_menu(ui, app, item));
         }
     }
 

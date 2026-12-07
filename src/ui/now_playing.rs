@@ -86,10 +86,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                 );
                 egui::Popup::menu(&more)
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
-                        let context = app.playing_editable_context(item.uri());
-                        widgets::item_menu(ui, app, &item, context.as_ref(), None)
-                    });
+                    .show(|ui| widgets::now_playing_menu(ui, app, &item));
             }
         });
     });
@@ -280,15 +277,16 @@ fn about_the_artist(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 /// What plays after this, with a way into the whole queue.
 fn next_in_queue(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
-    let next: Option<PlayableItem> = match &app.queue {
+    let next = match &app.queue {
         Loadable::Loaded(queue) => queue
             .queue
             .iter()
-            .find(|item| item.uri() != now.uri)
-            .cloned(),
+            .enumerate()
+            .find(|(_, item)| item.uri() != now.uri)
+            .map(|(index, item)| (index, item.clone())),
         _ => None,
     };
-    let Some(next) = next else {
+    let Some((index, next)) = next else {
         return;
     };
     ui.add_space(12.0);
@@ -316,7 +314,7 @@ fn next_in_queue(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
             });
             ui.add_space(4.0);
             let context = RowContext::Uris(vec![next.uri().to_string()]);
-            widgets::track_row(
+            widgets::queue_preview_row(
                 ui,
                 app,
                 TrackRow {
@@ -333,6 +331,7 @@ fn next_in_queue(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                     shift: 0.0,
                     moves: None,
                 },
+                index,
             );
         });
 }

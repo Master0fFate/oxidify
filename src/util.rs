@@ -177,10 +177,33 @@ pub(crate) fn valid_youtube_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+pub(crate) fn valid_spotify_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 pub fn open_spotify_url(uri: &str) -> Option<String> {
-    let kind = uri_kind(uri)?;
-    let id = uri_id(uri)?;
-    Some(format!("https://open.spotify.com/{kind}/{id}"))
+    let mut parts = uri.strip_prefix("spotify:")?.split(':');
+    let kind = parts.next()?;
+    let id = parts.next()?;
+    match (kind, id, parts.next(), parts.next(), parts.next()) {
+        ("collection", "tracks", None, None, None) => {
+            Some("https://open.spotify.com/collection/tracks".to_owned())
+        }
+        ("user", owner, Some("collection"), None, None) if !owner.is_empty() => {
+            Some("https://open.spotify.com/collection/tracks".to_owned())
+        }
+        ("user", owner, Some("playlist"), Some(id), None)
+            if !owner.is_empty() && valid_spotify_id(id) =>
+        {
+            Some(format!("https://open.spotify.com/playlist/{id}"))
+        }
+        ("album" | "artist" | "episode" | "playlist" | "show" | "track", id, None, None, None)
+            if valid_spotify_id(id) =>
+        {
+            Some(format!("https://open.spotify.com/{kind}/{id}"))
+        }
+        _ => None,
+    }
 }
 
 pub const BRAND_GRADIENT: [[u8; 3]; 3] =
@@ -389,8 +412,8 @@ mod tests {
         assert_eq!(uri_id("spotify:track:abc"), Some("abc"));
         assert_eq!(uri_kind("spotify:playlist:x"), Some("playlist"));
         assert_eq!(
-            open_spotify_url("spotify:album:z").as_deref(),
-            Some("https://open.spotify.com/album/z")
+            open_spotify_url("spotify:album:4m2880jivSbbyEGAKfITCa").as_deref(),
+            Some("https://open.spotify.com/album/4m2880jivSbbyEGAKfITCa")
         );
     }
 

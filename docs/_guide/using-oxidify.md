@@ -41,6 +41,12 @@ accept remote volume changes, volume and mute are disabled. Use that device's
 own controls instead; keyboard and media-control volume commands are ignored
 for the same device.
 
+The player bar, Now Playing view, and Queue menus link to the Spotify
+catalogue item when one exists, even if alternate audio is playing. For a
+local-only song, **Open in YouTube Music** and **Copy link** use the recording
+playing now or the saved recording for that queue entry. Songs without a
+known recording have no link in these menus.
+
 In narrow windows or at high zoom, the player bar hides track text and
 secondary controls before they overlap playback controls. Hover the cover to
 read a hidden title. The top navigation scrolls horizontally when it cannot fit;

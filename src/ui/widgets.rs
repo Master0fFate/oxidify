@@ -318,6 +318,12 @@ pub fn menu_frame(palette: &Palette) -> egui::Frame {
         })
 }
 
+pub(super) fn now_playing_menu(ui: &mut Ui, app: &mut App, item: &PlayableItem) {
+    let context = app.playing_editable_context(item.uri());
+    let recording = app.playback_recording_url(item.uri(), None);
+    item_menu_with_recording(ui, app, item, context.as_ref(), None, recording);
+}
+
 /// Everything a track (or episode) can be asked to do, as a menu.
 pub fn item_menu(
     ui: &mut Ui,
@@ -325,6 +331,17 @@ pub fn item_menu(
     item: &PlayableItem,
     context: Option<&RowContext>,
     moves: Option<RowMove>,
+) {
+    item_menu_with_recording(ui, app, item, context, moves, None);
+}
+
+fn item_menu_with_recording(
+    ui: &mut Ui,
+    app: &mut App,
+    item: &PlayableItem,
+    context: Option<&RowContext>,
+    moves: Option<RowMove>,
+    recording: Option<String>,
 ) {
     let palette = app.palette;
     ui.set_min_width(220.0);
@@ -434,12 +451,24 @@ pub fn item_menu(
             }
         }
     }
+    link_menu_items(ui, app, &uri, recording);
+}
+
+fn link_menu_items(ui: &mut Ui, app: &mut App, uri: &str, recording: Option<String>) {
+    let (label, url) = if let Some(url) = util::open_spotify_url(uri) {
+        ("Open in Spotify", url)
+    } else if let Some(url) = recording {
+        ("Open in YouTube Music", url)
+    } else {
+        return;
+    };
+    let palette = app.palette;
     menu_separator(ui, &palette);
     if menu_item(ui, &palette, Some(Icon::Copy), "Copy link") {
-        app.actions.push(Action::CopyLink(uri.clone()));
+        app.actions.push(Action::CopyLink(url.clone()));
     }
-    if menu_item(ui, &palette, Some(Icon::ExternalLink), "Open in Spotify") {
-        app.actions.push(Action::OpenInSpotify(uri));
+    if menu_item(ui, &palette, Some(Icon::ExternalLink), label) {
+        app.actions.push(Action::OpenUrl(url));
     }
 }
 
@@ -930,13 +959,7 @@ pub fn context_menu_items(
                 }));
         }
     }
-    menu_separator(ui, &palette);
-    if menu_item(ui, &palette, Some(Icon::Copy), "Copy link") {
-        app.actions.push(Action::CopyLink(uri.to_string()));
-    }
-    if menu_item(ui, &palette, Some(Icon::ExternalLink), "Open in Spotify") {
-        app.actions.push(Action::OpenInSpotify(uri.to_string()));
-    }
+    link_menu_items(ui, app, uri, None);
 }
 
 /// Describes one row of a track table.
@@ -1047,7 +1070,14 @@ fn artist_links(
 
 /// Draws a track row; pushes actions for what the user did.
 pub fn track_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>) {
-    draw_track_row(ui, app, row, None, true);
+    draw_track_row(ui, app, row, None, true, None);
+}
+
+pub(super) fn queue_preview_row(ui: &mut Ui, app: &mut App, row: TrackRow<'_>, queue_index: usize) {
+    let queued = app
+        .alternate_queue_revision()
+        .map(|revision| (revision, queue_index));
+    draw_track_row(ui, app, row, None, true, queued);
 }
 
 pub(super) fn queue_track_row(
@@ -1056,7 +1086,14 @@ pub(super) fn queue_track_row(
     row: TrackRow<'_>,
     alternate_cover: Option<&str>,
 ) {
-    draw_track_row(ui, app, row, alternate_cover, false);
+    let queued = match row.context {
+        RowContext::AlternateQueue {
+            revision,
+            current: false,
+        } => Some((*revision, row.index)),
+        _ => None,
+    };
+    draw_track_row(ui, app, row, alternate_cover, false, queued);
 }
 
 fn draw_track_row(
@@ -1065,6 +1102,7 @@ fn draw_track_row(
     row: TrackRow<'_>,
     alternate_cover: Option<&str>,
     show_subtitle: bool,
+    queued: Option<(u64, usize)>,
 ) {
     let palette = app.palette;
     let row_height = if row.compact {
@@ -1368,6 +1406,16 @@ fn draw_track_row(
     );
     x += cols.duration;
 
+    let draw_menu = |ui: &mut Ui, app: &mut App| {
+        let current = matches!(row.context, RowContext::AlternateQueue { revision, current: true }
+            if app.alternate_queue_revision() == Some(*revision) && app.local.queue_revision == *revision);
+        let recording = if current || queued.is_some() {
+            app.playback_recording_url(row.item.uri(), queued)
+        } else {
+            None
+        };
+        item_menu_with_recording(ui, app, row.item, Some(row.context), row.moves, recording);
+    };
     // More.
     // The row's menu stays alive while it is open: when the button existed
     // only on a hovered row, the pointer's trip to the menu could leave
@@ -1391,7 +1439,7 @@ fn draw_track_row(
         egui::Popup::menu(&more)
             .id(menu_id)
             .frame(menu_frame(&palette))
-            .show(|ui| item_menu(ui, app, row.item, Some(row.context), row.moves));
+            .show(|ui| draw_menu(ui, app));
     }
 
     // Row interactions.
@@ -1424,7 +1472,7 @@ fn draw_track_row(
     }
     egui::Popup::context_menu(&response)
         .frame(menu_frame(&palette))
-        .show(|ui| item_menu(ui, app, row.item, Some(row.context), row.moves));
+        .show(|ui| draw_menu(ui, app));
 }
 
 /// The chip that rides the pointer while a song is being dragged.

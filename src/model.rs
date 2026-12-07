@@ -945,7 +945,6 @@ pub enum Action {
     CopySignInLink(String),
     /// A web page, in the browser.
     OpenUrl(String),
-    OpenInSpotify(String),
     Search(String),
     EndSearchRun,
     SetSearchFilter(SearchFilter),

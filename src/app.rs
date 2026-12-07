@@ -1197,6 +1197,38 @@ impl App {
         }))
     }
 
+    pub(crate) fn playback_recording_url(
+        &self,
+        uri: &str,
+        queued: Option<(u64, usize)>,
+    ) -> Option<String> {
+        uri.strip_prefix("oxidify:local:")?;
+        let track = match queued {
+            Some((revision, index)) => {
+                if self.alternate_queue_revision() != Some(revision)
+                    || self.local.queue_revision != revision
+                {
+                    return None;
+                }
+                self.local.queue.get(index)?
+            }
+            None if self.local.is_active() => self.local.track.as_ref()?,
+            None => return None,
+        };
+        if track.uri != uri {
+            return None;
+        }
+        let resolved = queued
+            .is_none()
+            .then_some(self.local.resolved_video_id.as_deref())
+            .flatten();
+        resolved
+            .into_iter()
+            .chain(track.video_id.as_deref())
+            .chain(crate::local_playlists::embedded_local_video_id(uri))
+            .find_map(crate::local_playlists::youtube_music_url)
+    }
+
     pub fn now_playing(&self) -> Option<NowPlaying> {
         if self.local.is_active() {
             let track = self.local.track.as_ref()?;
@@ -7723,20 +7755,13 @@ impl App {
                 self.backend.send(Command::DiscoverReceivers);
             }
             Action::RefreshQueue => self.refresh_queue(true),
-            Action::CopyLink(uri) => {
-                if let Some(url) = util::open_spotify_url(&uri) {
-                    ctx.copy_text(url);
-                    self.toast("Link copied");
-                }
+            Action::CopyLink(url) => {
+                ctx.copy_text(url);
+                self.toast("Link copied");
             }
             Action::CopySignInLink(text) => {
                 ctx.copy_text(text);
                 self.toast("Sign-in link copied");
-            }
-            Action::OpenInSpotify(uri) => {
-                if let Some(url) = util::open_spotify_url(&uri) {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
-                }
             }
             Action::Search(query) => {
                 let typed = query == self.search.query;

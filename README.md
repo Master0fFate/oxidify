@@ -64,7 +64,8 @@ getting started, everyday use, and how it connects to Spotify.
   same for track tables.
 - **Now Playing view.** A panel beside the page with the playing cover
   large, the artist, and what is next in the queue, from the button in the
-  player bar or the arrow on the playing cover.
+  player bar or the arrow on the playing cover. Now Playing and Queue menus
+  offer links to Spotify items or to known YouTube recordings in local playlists.
 - **Search** across songs, artists, albums, playlists, podcasts, and episodes,
   with a top result and per-type views. A search goes out as two requests
   at once, the catalogue and the playlists, and each shows the moment it
