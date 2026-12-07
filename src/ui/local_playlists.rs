@@ -12,7 +12,7 @@ use crate::local_playlists::{
     LIKED_SONGS_ID, LibraryTrackList, LocalPlaylist, LocalPlaylistTrack, MAX_SPOTIFY_EXPORT_BYTES,
     youtube_music_url,
 };
-use crate::model::{Action, Loadable, next_view_revision};
+use crate::model::{Action, Dialog, Loadable, next_view_revision};
 use crate::playlist_links::{self, PlaylistPaste};
 use crate::theme::{self, Icon, Palette};
 
@@ -1242,6 +1242,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             spread: 0,
             color: palette.shadow,
         });
+    let confirming_refresh = matches!(app.dialog, Some(Dialog::ConfirmRefreshLocalPlaylist { .. }));
     let modal = egui::Modal::new(id)
         .area(area)
         .frame(frame)
@@ -1251,6 +1252,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             80
         }))
         .show(ctx, |ui| {
+            if confirming_refresh {
+                ui.disable();
+            }
             ui.set_width(width);
             ui.set_max_height(height);
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1407,7 +1411,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             .inner
         });
 
-    let close = !links_importing && (modal.inner || modal.should_close());
+    let close = !confirming_refresh && !links_importing && (modal.inner || modal.should_close());
     if close && let Some(request) = panel.recording_request.take() {
         app.actions
             .push(Action::CancelLocalPlaylistRecording(request));

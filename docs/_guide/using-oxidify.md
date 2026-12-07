@@ -256,9 +256,9 @@ doesn't replace existing matches or change the song list. Use
 
 Choose **Refresh from Spotify** (under **More**) to update an imported
 playlist while connected through the same account's Spotify developer app or
-web import session. Confirm **Replace from Spotify** to take the name and
-song order from Spotify. This drops local-only additions and undoes local
-removals and reordering; it does not edit Spotify. Choose **Cancel** to keep
+web import session. Confirm **Replace from Spotify** to take the song list
+and order from Spotify. It may also update the name. This drops local-only
+additions and undoes local removals and reordering; it does not edit Spotify. Choose **Cancel** to keep
 your local copy as it is. Oxidify reuses saved matches for songs it can
 identify in the refreshed list. For a pasted playlist, choose **Replace tracks**
 and paste the updated list.

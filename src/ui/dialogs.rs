@@ -16,6 +16,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         cover_art(app, ctx, url, shown.as_deref(), title);
         return;
     }
+    let confirming_refresh = matches!(dialog, Dialog::ConfirmRefreshLocalPlaylist { .. });
     let palette = app.palette;
     let frame = Frame::new()
         .fill(palette.overlay)
@@ -89,7 +90,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRefreshLocalPlaylist { name, .. } => {
                     theme::text(ui, "Replace local playlist?", theme::bold(20.0), palette.text);
                     ui.add_space(8.0);
-                    let body = format!("Refreshing “{name}” replaces its local name and song list with the current Spotify version. Local-only songs will be removed, and local removals or changes to song order will be undone. This won’t change the playlist on Spotify.");
+                    let body = format!("Refreshing “{name}” replaces its local song list with the current Spotify version and may update its name. Local-only songs will be removed, and local removals or changes to song order will be undone. This won’t change the playlist on Spotify.");
                     ui.add(egui::Label::new(egui::RichText::new(body).font(theme::regular(14.0)).color(palette.secondary)).wrap());
                     ui.add_space(20.0);
                     buttons(ui, |ui| {
@@ -150,7 +151,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             }
         });
-    if response.should_close() {
+    if response.should_close()
+        || (confirming_refresh
+            && !response.is_top_modal
+            && !response.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+    {
         app.actions.push(Action::CloseDialog);
     }
 }
