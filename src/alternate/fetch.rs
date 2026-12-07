@@ -332,13 +332,13 @@ async fn fetch_inner(
                 .await
                 {
                     Ok(StreamDone::Complete) => {
-                        ctx.buffer.close();
                         return finish_complete_body(
                             &prefix.data,
                             ctx.buffer.len(),
                             true,
                             on_ready,
                         )
+                        .map(|()| ctx.buffer.close())
                         .map_err(permanent);
                     }
                     Ok(StreamDone::Incomplete) => {
@@ -414,8 +414,8 @@ async fn fetch_inner(
                 }
                 maybe_ready(ctx.buffer, &mut prefix, on_ready);
                 if ctx.buffer.filled_bytes() >= total {
-                    ctx.buffer.close();
                     return finish_complete_body(&prefix.data, ctx.buffer.len(), true, on_ready)
+                        .map(|()| ctx.buffer.close())
                         .map_err(permanent);
                 }
                 return range_followup(&mut ctx, prefix, on_ready).await;
@@ -602,8 +602,9 @@ pub async fn fetch_scripted(
         buffer.fail(error.clone());
         return Err(error);
     }
+    finish_complete_body(&prefix, downloaded, true, on_ready)?;
     buffer.close();
-    finish_complete_body(&prefix, downloaded, true, on_ready)
+    Ok(())
 }
 
 async fn range_followup(
@@ -628,8 +629,8 @@ async fn range_followup(
             return Err(permanent("Couldn't fetch matched audio."));
         };
         if ctx.buffer.filled_bytes() >= total {
-            ctx.buffer.close();
             return finish_complete_body(&prefix.data, ctx.buffer.len(), true, on_ready)
+                .map(|()| ctx.buffer.close())
                 .map_err(permanent);
         }
         let Some(work) = next_work(ctx.buffer, &prefix.data, total, did_tail, prefix.ready) else {
