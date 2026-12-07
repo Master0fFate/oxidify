@@ -2645,6 +2645,9 @@ impl Worker {
         // Carry its volume first, then install this explicit configuration.
         self.engine_config = config;
         self.playback_mode = mode;
+        if self.alternate_config != alternate {
+            self.local_match_resolver = None;
+        }
         self.alternate_config = alternate;
         match self.playback_mode {
             PlaybackBackend::Alternate => self.start_alternate().await,
@@ -2682,14 +2685,24 @@ impl Worker {
         let dirs = self.dirs.clone();
         let eq = Arc::clone(&self.engine_config.eq);
         let proxy = self.proxy.clone();
+        let resolver = self.local_match_resolver.clone();
         let started = tokio::task::spawn_blocking(move || {
-            alternate::spawn(config, api, http, notify, proxy, &dirs, eq)
+            let resolver = Arc::new(alternate::Resolver::from_config_shared(
+                &config,
+                &dirs,
+                http.clone(),
+                proxy,
+                resolver.as_deref(),
+            )?);
+            let handle = alternate::spawn(config, api, http, notify, Arc::clone(&resolver), eq)?;
+            Ok::<_, String>((handle, resolver))
         })
         .await
         .unwrap_or_else(|error| Err(format!("Alternate playback failed to start: {error}")));
         match started {
-            Ok(handle) => {
+            Ok((handle, resolver)) => {
                 let source = self.alternate_config.source_summary();
+                self.local_match_resolver = Some(resolver);
                 self.alternate = Some(Arc::new(handle));
                 self.emit(Event::Playback(LocalPlayback::AlternateReady { source }));
             }

@@ -316,8 +316,11 @@ M4A (itag 140 first) or MP3. rusty_ytdl lists those formats but does not decrypt
 their URLs, so it is not used for playback. Search results are remembered for
 seven days (a search with no confident match for 15 minutes, and a match is
 forgotten when its video fails to play) and resolved media URLs until shortly
-before they expire, in a bounded file in the state directory. HTTP range fetch starts from
-headers and seeks into undownloaded regions; background read-ahead then
+before they expire, in a bounded file in the state directory. Matching a
+local playlist can also look up one automatically selected recording's URL
+in the background, without fetching audio; playback shares the result or
+any lookup still in progress. HTTP range fetch starts from headers and
+seeks into undownloaded regions; background read-ahead then
 fills the rest of the selected recording. When you skip, up to two recent
 recordings can finish downloading in memory while the newly selected track
 starts. Completed recordings can replay from memory during this playback

@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{OnceCell, Semaphore};
 use tokio::task::JoinSet;
 
 use super::AlternateConfig;
@@ -46,6 +47,7 @@ const MATCH_CACHE_VERSION: u32 = 1;
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 
 pub type LookupFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+type StreamInflight = Arc<Mutex<HashMap<String, Arc<OnceCell<Result<StreamLookup, String>>>>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderKind {
@@ -108,6 +110,8 @@ pub struct Resolver {
     ytdlp: Option<YtDlp>,
     search_cache: Arc<Mutex<TimedCache<Vec<Candidate>>>>,
     stream_cache: Arc<Mutex<TimedCache<StreamLookup>>>,
+    stream_inflight: StreamInflight,
+    prewarm_slot: Arc<Semaphore>,
     /// Where the caches are written between runs; `None` keeps them in
     /// memory only (tests).
     store: Option<Arc<MatchStore>>,
@@ -185,6 +189,16 @@ impl Resolver {
         http: reqwest::Client,
         proxy: crate::settings::ProxySetting,
     ) -> Result<Self, String> {
+        Self::from_config_shared(config, dirs, http, proxy, None)
+    }
+
+    pub fn from_config_shared(
+        config: &AlternateConfig,
+        dirs: &crate::paths::AppDirs,
+        http: reqwest::Client,
+        proxy: crate::settings::ProxySetting,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
         config.validate()?;
         let ytdlp_dir = &dirs.bin_dir();
         let native = NativeYoutube::new(http.clone()).map_err(|error| error.to_string())?;
@@ -196,9 +210,13 @@ impl Resolver {
             .map_err(|error| error.to_string())?;
         let ytdlp = configured_ytdlp(config.ytdlp_path.as_deref(), ytdlp_dir).map(|resolved| {
             let cookies = dirs.youtube_cookies_file();
-            cookies::sweep_scratch(&cookies);
+            if previous.is_none() {
+                cookies::sweep_scratch(&cookies);
+            }
             let scratch = ytdlp_dir.join("ytdlp-tmp");
-            let _ = std::fs::remove_dir_all(&scratch);
+            if previous.is_none() {
+                let _ = std::fs::remove_dir_all(&scratch);
+            }
             let _ = std::fs::create_dir_all(&scratch);
             YtDlp::new(
                 resolved.path,
@@ -208,15 +226,22 @@ impl Resolver {
                 &proxy,
             )
         });
-        Ok(Self::assemble(
+        let mut resolver = Self::assemble(
             native,
             piped,
             ytdlp,
-            Some(MatchStore::new(
-                ytdlp_dir.join(MATCH_CACHE_FILE),
-                SAVE_DEBOUNCE,
-            )),
-        ))
+            previous
+                .is_none()
+                .then(|| MatchStore::new(ytdlp_dir.join(MATCH_CACHE_FILE), SAVE_DEBOUNCE)),
+        );
+        if let Some(previous) = previous {
+            resolver.search_cache = Arc::clone(&previous.search_cache);
+            resolver.stream_cache = Arc::clone(&previous.stream_cache);
+            resolver.stream_inflight = Arc::clone(&previous.stream_inflight);
+            resolver.prewarm_slot = Arc::clone(&previous.prewarm_slot);
+            resolver.store = previous.store.clone();
+        }
+        Ok(resolver)
     }
 
     fn assemble(
@@ -237,6 +262,8 @@ impl Resolver {
                 STREAM_CACHE_TTL,
                 STREAM_CACHE_CAPACITY,
             ))),
+            stream_inflight: Arc::new(Mutex::new(HashMap::new())),
+            prewarm_slot: Arc::new(Semaphore::new(1)),
             store: store.map(Arc::new),
         };
         if let Some(store) = &resolver.store
@@ -521,6 +548,17 @@ impl Resolver {
         Ok(candidates)
     }
 
+    pub fn prewarm(&self, id: String) {
+        let Ok(permit) = Arc::clone(&self.prewarm_slot).try_acquire_owned() else {
+            return;
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = this.streams(&id).await;
+        });
+    }
+
     pub async fn streams(&self, id: &str) -> Result<StreamLookup> {
         if let Some(cached) = self
             .stream_cache
@@ -530,7 +568,45 @@ impl Resolver {
         {
             return Ok(cached);
         }
-        self.resolve_streams(id).await
+        let cell = {
+            let mut inflight = self
+                .stream_inflight
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            inflight.retain(|_, cell| Arc::strong_count(cell) > 1);
+            if inflight.len() >= STREAM_CACHE_CAPACITY {
+                None
+            } else {
+                Some(
+                    inflight
+                        .entry(id.to_owned())
+                        .or_insert_with(|| Arc::new(OnceCell::new()))
+                        .clone(),
+                )
+            }
+        };
+        let Some(cell) = cell else {
+            return self.resolve_streams(id).await;
+        };
+        let result = cell
+            .get_or_init(|| async {
+                self.resolve_streams(id)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .clone();
+        let mut inflight = self
+            .stream_inflight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if inflight
+            .get(id)
+            .is_some_and(|active| Arc::ptr_eq(active, &cell))
+        {
+            inflight.remove(id);
+        }
+        result.map_err(|error| anyhow!(error))
     }
 
     async fn refresh_streams(&self, id: &str) -> Result<StreamLookup> {

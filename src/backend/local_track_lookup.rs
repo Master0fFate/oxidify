@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,18 @@ impl LocalTrackLookup {
     ) {
         let lookup = self;
         let total = tracks.len();
+        let first = tracks.iter().map(|(index, _)| *index).min();
+        let known_artist: HashSet<usize> = tracks
+            .iter()
+            .filter(|(_, track)| {
+                track
+                    .artist
+                    .as_deref()
+                    .is_some_and(|artist| !artist.trim().is_empty())
+            })
+            .map(|(index, _)| *index)
+            .collect();
+        let mut warmed = false;
         let mut replies = Vec::with_capacity(total);
         let mut deferred: Vec<_> = tracks
             .into_iter()
@@ -210,6 +222,13 @@ impl LocalTrackLookup {
                     None => break,
                 };
                 if let Some(reply) = reply {
+                    if Some(reply.index) == first
+                        && let Some(id) = warmable_recording(&reply, &known_artist)
+                        && let Some(resolver) = resolver.clone()
+                    {
+                        warmed = true;
+                        resolver.prewarm(id);
+                    }
                     replies.push(reply);
                     let _ = events.send(Event::LocalPlaylistMatchesProgress {
                         playlist,
@@ -226,6 +245,18 @@ impl LocalTrackLookup {
         }
         if !lookup.catalog_current() {
             discard_retired_track_metadata(&mut replies);
+        }
+        if !warmed
+            && let Some(id) = replies
+                .iter()
+                .filter_map(|reply| {
+                    warmable_recording(reply, &known_artist).map(|id| (reply.index, id))
+                })
+                .min_by_key(|(index, _)| *index)
+                .map(|(_, id)| id)
+            && let Some(resolver) = resolver.clone()
+        {
+            resolver.prewarm(id);
         }
         let refused = replies
             .iter()
@@ -370,6 +401,25 @@ impl LocalTrackLookup {
             title: title.to_owned(),
             ..LocalTrackMetadata::default()
         })
+    }
+}
+
+fn warmable_recording(reply: &LocalTrackMatches, known_artist: &HashSet<usize>) -> Option<String> {
+    let has_artist = known_artist.contains(&reply.index)
+        || reply
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.artist.as_deref())
+            .is_some_and(|artist| !artist.trim().is_empty());
+    if !has_artist {
+        return None;
+    }
+    match &reply.search {
+        LocalTrackSearch::Found {
+            selected: Some(candidate),
+            ..
+        } => Some(candidate.id.clone()),
+        _ => None,
     }
 }
 

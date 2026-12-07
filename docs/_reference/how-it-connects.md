@@ -111,7 +111,15 @@ set of quality, remaster and video labels, but not different performances
 such as live takes or remixes. With only a title, the new matcher needs
 an artist-channel signal or agreeing uploads before choosing a recording.
 Bulk approval considers eligible candidates from the current results; it
-doesn't run another search or replace saved choices.
+doesn't run another search or replace saved choices. While matching a local
+playlist, Oxidify can also look up one automatically selected recording
+with a known artist in the background (the first matched song if eligible,
+otherwise the earliest eligible selection), so its AAC/M4A URL may be ready
+for the first play. This lookup uses the configured Piped and/or yt-dlp
+stream providers and the same expiry-limited stream cache as playback; it
+does not download audio. If it is still running when playback begins,
+playback shares the lookup. A failed or expired URL follows the normal
+playback retry path.
 You can also paste a YouTube Music or YouTube video link in a song's recording review. Oxidify sends the canonical video link to YouTube's public oEmbed endpoint to check the video and retrieve its title and uploader; you decide whether it is the right recording. This does not guarantee playback availability. If that chosen video cannot be played, Oxidify reports the failure instead of searching for a different recording. If the playlist changes during review, reopen the song and check the link again. No Spotify credentials are sent with this request.
 YouTube searches use song metadata, never Spotify account credentials. Selected matches are saved
 with the playlist, and opening them hands a YouTube Music link to the

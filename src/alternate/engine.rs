@@ -182,13 +182,11 @@ pub fn spawn(
     api: Arc<ApiClient>,
     http: reqwest::Client,
     notify: Notify,
-    proxy: crate::settings::ProxySetting,
-    dirs: &crate::paths::AppDirs,
+    lookup: Arc<Resolver>,
     eq: crate::eq::SharedEq,
 ) -> Result<AlternateHandle, String> {
     config.validate()?;
-    let lookup: Arc<dyn MediaLookup> =
-        Arc::new(Resolver::from_config(&config, dirs, http.clone(), proxy)?);
+    let lookup: Arc<dyn MediaLookup> = lookup;
     let output = Box::new(RodioOutput::open(eq).map_err(|error| error.to_string())?);
     Ok(spawn_inner(config, api, http, notify, output, lookup))
 }
