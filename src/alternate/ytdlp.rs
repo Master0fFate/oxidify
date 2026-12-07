@@ -745,6 +745,10 @@ struct Dump {
     audio_ext: Option<String>,
     #[serde(default)]
     http_headers: Option<HashMap<String, String>>,
+    #[serde(default)]
+    protocol: Option<String>,
+    #[serde(default)]
+    fragments: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -765,6 +769,10 @@ struct Format {
     audio_ext: Option<String>,
     #[serde(default)]
     http_headers: Option<HashMap<String, String>>,
+    #[serde(default)]
+    protocol: Option<String>,
+    #[serde(default)]
+    fragments: Vec<serde_json::Value>,
 }
 
 pub fn parse_search_json(stdout: &str) -> Result<Vec<Candidate>> {
@@ -806,6 +814,8 @@ pub fn parse_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
         tbr: dump.tbr,
         audio_ext: dump.audio_ext,
         http_headers: dump.http_headers,
+        protocol: dump.protocol,
+        fragments: dump.fragments,
     };
     let mut streams: Vec<AudioStream> = dump
         .formats
@@ -821,6 +831,14 @@ pub fn parse_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
 }
 
 fn format_to_stream(format: Format) -> Option<AudioStream> {
+    if !format.fragments.is_empty()
+        || format
+            .protocol
+            .as_deref()
+            .is_some_and(|protocol| !matches!(protocol, "http" | "https"))
+    {
+        return None;
+    }
     let url = format.url.filter(|url| !url.is_empty())?;
     let vcodec = format.vcodec.as_deref().unwrap_or("");
     let video_only = !vcodec.is_empty() && vcodec != "none";

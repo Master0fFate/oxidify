@@ -317,8 +317,11 @@ their URLs, so it is not used for playback. Search results are remembered for
 seven days (a search with no confident match for 15 minutes, and a match is
 forgotten when its video fails to play) and resolved media URLs until shortly
 before they expire, in a bounded file in the state directory. HTTP range fetch starts from
-headers and seeks into undownloaded regions; the rest of the file is not
-pulled unless you listen or seek there. Release builds
+headers and seeks into undownloaded regions; background read-ahead then
+fills the rest of the selected recording. When you skip, up to two recent
+recordings can finish downloading in memory while the newly selected track
+starts. Completed recordings can replay from memory during this playback
+session; they are not saved to the disk audio cache. Release builds
 embed one official pinned `yt-dlp` executable, extract it into the local state
 directory, and never download it at runtime. A user-installed `yt-dlp` replaces
 that bundle only when its version is strictly newer than the pin. The

@@ -64,6 +64,15 @@ fn usable(stream: &AudioStream) -> bool {
     if stream.url.is_empty() || stream.video_only {
         return false;
     }
+    let path = stream
+        .url
+        .split('?')
+        .next()
+        .unwrap_or(&stream.url)
+        .to_ascii_lowercase();
+    if path.ends_with(".m3u8") || path.ends_with(".mpd") {
+        return false;
+    }
     let blob = blob(stream);
     if blob.contains("video/") && !blob.contains("audio/") {
         return false;

@@ -324,8 +324,9 @@ librespot. It resolves Spotify track metadata to a third-party match. Native
 YouTube and optional Piped searches share one async HTTP client; the existing
 match score ranks their candidates together. Playable stream URLs come from
 Piped and/or yt-dlp (AAC M4A, itag 140 first, then MP3). rusty_ytdl is search-only:
-it does not decrypt adaptive media URLs. The engine fetches by HTTP range and
-decodes AAC/M4A or MP3 locally. Playback starts when container headers and
+it does not decrypt adaptive media URLs. The engine selects direct HTTP
+AAC/M4A or MP3 rather than segmented media manifests, fetches by HTTP range,
+and decodes locally. Playback starts when container headers and
 the first packets are in (a few frames for MP3; fast-start M4A once `moov`
 is present). Fast-start M4A (`moov` before `mdat`) can start while the rest
 downloads; `moov` at the end waits until the file is complete. Alternate
@@ -338,5 +339,9 @@ pause/play intent and each manually queued occurrence, even when its URI
 also appears in the arriving context. Network stalls and transient HTTP
 errors retry with bounded backoff, keep received ranges, and refresh expired
 media URLs. Media rate limits respect the server's `Retry-After` cooldown;
-stopping cancels the wait. A seek can interrupt a stalled response body. Several retries in a row without new
+stopping cancels the wait. After a skip or a new selection, up to two previous
+recordings can finish downloading in the background while the selected song
+starts; only fully downloaded recordings are reused from this in-memory
+session cache. It does not write third-party audio into the Spotify disk audio
+cache. A seek can interrupt a stalled response body. Several retries in a row without new
 bytes count as a terminal failure. A terminal transport or decode failure stops the current item.

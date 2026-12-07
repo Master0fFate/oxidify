@@ -1,6 +1,6 @@
 //! Alternate local engine: resolve, fetch, decode, and drive the session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,6 +105,7 @@ struct CachedMatch {
     video_id: String,
 }
 
+#[derive(Clone)]
 struct Prefetched {
     uri: String,
     buffer: SharedAudio,
@@ -119,6 +120,13 @@ struct Spawned {
     uri: Option<String>,
     handle: JoinHandle<()>,
 }
+
+struct RecentAudio {
+    media: Prefetched,
+    job: Option<JoinHandle<()>>,
+}
+
+const RECENT_AUDIO_LIMIT: usize = 2;
 
 pub struct AlternateHandle {
     tx: mpsc::UnboundedSender<Internal>,
@@ -230,6 +238,9 @@ struct Engine {
     adopted: Option<(u64, String)>,
     active_buffer: Option<SharedAudio>,
     active_hint: Option<FormatHint>,
+    active_media: Option<Prefetched>,
+    outgoing_media: Option<Prefetched>,
+    recent_audio: VecDeque<RecentAudio>,
     pending: Option<PendingPlay>,
     /// Where the playing audio's own length can be read, once decoded.
     active_duration: Option<DurationProbe>,
@@ -281,6 +292,9 @@ async fn run(
         adopted: None,
         active_buffer: None,
         active_hint: None,
+        active_media: None,
+        outgoing_media: None,
+        recent_audio: VecDeque::new(),
         pending: None,
         active_duration: None,
         overlap_uri: None,
@@ -343,6 +357,12 @@ async fn run(
         }
     }
     engine.abort_jobs();
+    for recent in engine.recent_audio.drain(..) {
+        recent.media.buffer.cancel();
+        if let Some(job) = recent.job {
+            job.abort();
+        }
+    }
     engine.cancel_hydrate();
     engine.output.stop();
 }
@@ -421,6 +441,8 @@ impl Engine {
 
     fn bump(&mut self) -> u64 {
         self.abort_jobs();
+        self.active_media = None;
+        self.outgoing_media = None;
         self.active_hint = None;
         self.active_duration = None;
         self.overlap_uri = None;
@@ -464,9 +486,10 @@ impl Engine {
     }
 
     fn keep_prefetch_job(&mut self, uri: &str) {
+        let playing = self.active_media.as_ref().map(|media| media.uri.as_str());
         let mut kept = Vec::new();
         for job in self.jobs.drain(..) {
-            if job.uri.as_deref() == Some(uri) {
+            if job.uri.as_deref() == Some(uri) || job.uri.as_deref() == playing {
                 kept.push(job);
             } else {
                 job.handle.abort();
@@ -557,6 +580,14 @@ impl Engine {
             }
             PlayerCommand::Activate => self.emit(),
             PlayerCommand::Stop => {
+                for recent in &self.recent_audio {
+                    if recent.media.buffer.is_open() {
+                        recent.media.buffer.cancel();
+                        if let Some(job) = &recent.job {
+                            job.abort();
+                        }
+                    }
+                }
                 self.bump();
                 self.cancel_hydrate();
                 self.session.stop();
@@ -585,6 +616,7 @@ impl Engine {
             } => {
                 if self.session.select_queue_row(revision, index, &uri) {
                     self.seeded_play |= self.hydrating;
+                    self.retain_active();
                     self.bump();
                     self.output.stop();
                     self.miss_skips = 0;
@@ -673,6 +705,7 @@ impl Engine {
     }
 
     fn start_hydrate(&mut self, spec: LoadSpec) {
+        self.retain_active();
         self.bump();
         self.cancel_hydrate();
         let token = self.load_token;
@@ -762,6 +795,7 @@ impl Engine {
             }
             self.active_buffer = self.outgoing.take();
             self.active_hint = pending.outgoing_hint;
+            self.active_media = self.outgoing_media.take();
         }
         if let Some(prefetch) = self.prefetch.take() {
             let reached = prefetch.uri == track.uri
@@ -822,6 +856,20 @@ impl Engine {
         if loading {
             self.session.set_loading();
             self.emit();
+        }
+        if let Some(media) = self.take_recent(&track) {
+            if self.overlap_uri.as_deref() == Some(track.uri.as_str()) {
+                let paused = std::mem::take(&mut self.overlap_paused);
+                let _ = self.session.select_uri(&track.uri, self.overlap_forward);
+                self.overlap_uri = None;
+                self.play_ready(media, paused);
+            } else if loading {
+                self.play_ready(media, false);
+            } else {
+                self.prefetch_inflight = None;
+                self.prefetch = Some(media);
+            }
+            return;
         }
         let lookup = Arc::clone(&self.lookup);
         let http = self.media_http.clone();
@@ -891,10 +939,10 @@ impl Engine {
                 }
             }
             Job::MatchFailed { token, uri, error } => {
-                self.matches.remove(&uri);
                 if !self.job_accepts(token, &uri) {
                     return;
                 }
+                self.matches.remove(&uri);
                 self.note_job_done(&uri);
                 self.unplayable.insert(uri.clone(), error.clone());
                 if self.drop_failed_prefetch(&uri, &error) {
@@ -959,10 +1007,10 @@ impl Engine {
                 );
             }
             Job::TransportFailed { token, uri, error } => {
-                self.matches.remove(&uri);
                 if !self.job_accepts(token, &uri) {
                     return;
                 }
+                self.matches.remove(&uri);
                 self.note_job_done(&uri);
                 if self.drop_failed_prefetch(&uri, &error) {
                     return;
@@ -1031,6 +1079,7 @@ impl Engine {
             self.session.adopt_tracks(tracks, offset, indexed);
             let now = self.session.current().map(|track| track.uri.clone());
             if now != prev {
+                self.retain_active();
                 let play = matches!(
                     self.session.playback(),
                     Playback::Playing | Playback::Loading
@@ -1101,7 +1150,8 @@ impl Engine {
     }
 
     fn play_ready(&mut self, ready: Prefetched, paused: bool) {
-        self.cache_match(ready.uri, ready.video_id.clone());
+        self.cache_match(ready.uri.clone(), ready.video_id.clone());
+        self.outgoing_media = self.active_media.replace(ready.clone());
         self.outgoing = self.active_buffer.replace(ready.buffer.clone());
         let outgoing_hint = self.active_hint.replace(ready.hint.clone());
         let start_ms = self.session.position_now();
@@ -1123,6 +1173,7 @@ impl Engine {
                 if let Some(previous) = self.outgoing.take() {
                     self.active_buffer = Some(previous);
                 }
+                self.active_media = self.outgoing_media.take();
                 self.fail_transport(format!("Couldn't decode audio: {error}"));
             }
         }
@@ -1216,6 +1267,66 @@ impl Engine {
         }
     }
 
+    fn retain_active(&mut self) {
+        if let Some(media) = self.active_media.take() {
+            self.retain_media(media);
+        }
+        if let Some(media) = self.outgoing_media.take() {
+            self.retain_media(media);
+        }
+        self.active_buffer = None;
+        self.outgoing = None;
+    }
+
+    fn retain_media(&mut self, media: Prefetched) {
+        if media.buffer.filled_bytes() == 0 || !media.buffer.is_open() && !media.buffer.is_closed()
+        {
+            return;
+        }
+        let job = self
+            .jobs
+            .iter()
+            .position(|job| job.uri.as_deref() == Some(&media.uri))
+            .map(|index| self.jobs.swap_remove(index).handle);
+        if media.buffer.is_open() && job.is_none() {
+            media.buffer.cancel();
+            return;
+        }
+        let mut kept = VecDeque::new();
+        for recent in self.recent_audio.drain(..) {
+            if recent.media.uri == media.uri {
+                recent.media.buffer.cancel();
+                if let Some(job) = recent.job {
+                    job.abort();
+                }
+            } else {
+                kept.push_back(recent);
+            }
+        }
+        self.recent_audio = kept;
+        self.recent_audio.push_front(RecentAudio { media, job });
+        while self.recent_audio.len() > RECENT_AUDIO_LIMIT {
+            if let Some(old) = self.recent_audio.pop_back() {
+                old.media.buffer.cancel();
+                if let Some(job) = old.job {
+                    job.abort();
+                }
+            }
+        }
+    }
+
+    fn take_recent(&mut self, track: &LocalTrack) -> Option<Prefetched> {
+        self.recent_audio
+            .retain(|recent| recent.media.buffer.is_open() || recent.media.buffer.is_closed());
+        let index = self.recent_audio.iter().position(|recent| {
+            recent.media.uri == track.uri
+                && recent.media.buffer.is_closed()
+                && (!track.selected_direct
+                    || track.video_id.as_deref() == Some(&recent.media.video_id))
+        })?;
+        self.recent_audio.remove(index).map(|recent| recent.media)
+    }
+
     fn cache_match(&mut self, uri: String, video_id: String) {
         if !video_id.is_empty() {
             self.matches.insert(uri, CachedMatch { video_id });
@@ -1275,7 +1386,11 @@ impl Engine {
             Ok(info) => {
                 self.miss_skips = 0;
                 if let Some(previous) = self.outgoing.take() {
-                    previous.cancel();
+                    if let Some(media) = self.outgoing_media.take() {
+                        self.retain_media(media);
+                    } else {
+                        previous.cancel();
+                    }
                 }
                 if let Some(id) = pending.resolved_video_id {
                     self.session.set_resolved_video(id);
@@ -1603,6 +1718,7 @@ async fn resolve_and_stream(
     let send = |job: Job| {
         let _ = tx.send(Internal::Job(job));
     };
+    let started = Instant::now();
     let query = TrackQuery {
         title: track.title.clone(),
         artists: track.artists.clone(),
@@ -1652,6 +1768,10 @@ async fn resolve_and_stream(
             }
         }
     };
+    log::debug!(
+        "alternate media lookup finished in {} ms",
+        started.elapsed().as_millis()
+    );
     if let Some(bytes) = lookup.canned_audio() {
         send(Job::Canned {
             token,
@@ -1711,6 +1831,11 @@ async fn resolve_and_stream(
                 return;
             }
             ready_sent = true;
+            log::debug!(
+                "alternate audio ready in {} ms ({} bytes received)",
+                started.elapsed().as_millis(),
+                buffer.filled_bytes()
+            );
             let _ = tx.send(Internal::Job(Job::Ready {
                 token,
                 uri: uri.clone(),
@@ -1741,6 +1866,7 @@ async fn resolve_and_stream(
         Ok(()) => on_ready(),
         Err(error) if error == "cancelled" => {}
         Err(error) => {
+            buffer.fail(error.clone());
             lookup.forget(&query, &video_id);
             send(Job::TransportFailed {
                 token,
