@@ -107,80 +107,77 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or(false);
     let mut changed = false;
 
-    section(
-        ui,
-        &palette,
-        "Account",
-        &[
-            "account",
-            "sign out",
-            "spotify app",
-            "personal app",
-            "client id",
-        ],
-        &query,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let avatar = app
+    let spotify_connected = app.is_connected();
+    let account_keywords: &[&str] = if spotify_connected {
+        &["sign out", "spotify app", "personal app", "client id"]
+    } else {
+        &["local", "no spotify app connected"]
+    };
+    section(ui, &palette, "Account", account_keywords, &query, |ui| {
+        if !spotify_connected {
+            widgets::setting_row(ui, &palette, "Local", "No Spotify app connected.", |_| {});
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let avatar = app
+                .user
+                .as_ref()
+                .and_then(|user| pick_image(&user.images, 64).map(str::to_string));
+            widgets::cover(ui, &palette, avatar.as_deref(), 56.0, 28.0, Icon::User);
+            ui.vertical(|ui| {
+                let name = app
                     .user
                     .as_ref()
-                    .and_then(|user| pick_image(&user.images, 64).map(str::to_string));
-                widgets::cover(ui, &palette, avatar.as_deref(), 56.0, 28.0, Icon::User);
-                ui.vertical(|ui| {
-                    let name = app
-                        .user
-                        .as_ref()
-                        .map(|user| user.name().to_string())
-                        .unwrap_or_default();
-                    theme::text(ui, name, theme::semibold(16.0), palette.text);
-                    let product = app
-                        .user
-                        .as_ref()
-                        .and_then(|user| user.product.clone())
-                        .map(|product| match product.to_ascii_lowercase().as_str() {
-                            "premium" => "Spotify Premium".to_string(),
-                            "free" | "open" => {
-                                "Spotify Free · bundled alternate local audio".to_string()
-                            }
-                            _ => "Spotify account · Premium not confirmed".to_string(),
-                        })
-                        .unwrap_or_else(|| {
-                            if app.user.is_some() {
-                                "Spotify account · Premium not confirmed".to_string()
-                            } else {
-                                String::new()
-                            }
-                        });
-                    theme::text(ui, product, theme::regular(13.0), palette.secondary);
-                    if let Some(username) = app.local.connected.then(|| app.local.username.clone())
-                        && !username.is_empty()
-                    {
-                        theme::text(
-                            ui,
-                            format!("Connected as {username}"),
-                            theme::regular(12.0),
-                            palette.dim,
-                        );
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::pill_button(ui, &palette, "Sign out", false).clicked() {
-                        app.actions.push(Action::SignOut);
-                    }
-                });
+                    .map(|user| user.name().to_string())
+                    .unwrap_or_default();
+                theme::text(ui, name, theme::semibold(16.0), palette.text);
+                let product = app
+                    .user
+                    .as_ref()
+                    .and_then(|user| user.product.clone())
+                    .map(|product| match product.to_ascii_lowercase().as_str() {
+                        "premium" => "Spotify Premium".to_string(),
+                        "free" | "open" => {
+                            "Spotify Free · bundled alternate local audio".to_string()
+                        }
+                        _ => "Spotify account · Premium not confirmed".to_string(),
+                    })
+                    .unwrap_or_else(|| {
+                        if app.user.is_some() {
+                            "Spotify account · Premium not confirmed".to_string()
+                        } else {
+                            String::new()
+                        }
+                    });
+                theme::text(ui, product, theme::regular(13.0), palette.secondary);
+                if let Some(username) = app.local.connected.then(|| app.local.username.clone())
+                    && !username.is_empty()
+                {
+                    theme::text(
+                        ui,
+                        format!("Connected as {username}"),
+                        theme::regular(12.0),
+                        palette.dim,
+                    );
+                }
             });
-            ui.add_space(10.0);
-            search_row(
-                ui,
-                &query,
-                &palette,
-                "Spotify app",
-                "To switch Spotify apps, sign out and enter the new Client ID on the sign-in screen.",
-                |_| {},
-            );
-        },
-    );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::pill_button(ui, &palette, "Sign out", false).clicked() {
+                    app.actions.push(Action::SignOut);
+                }
+            });
+        });
+        ui.add_space(10.0);
+        search_row(
+            ui,
+            &query,
+            &palette,
+            "Spotify app",
+            "To switch Spotify apps, sign out and enter the new Client ID on the sign-in screen.",
+            |_| {},
+        );
+    });
 
     section(
         ui,

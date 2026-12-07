@@ -13,7 +13,8 @@ Get the installer or archive for your platform from the
 
 Start in **Your Library → Import playlists**. Connecting Spotify is optional
 for listening to saved imports. Alternate local audio streams third-party
-recordings on this computer, not Spotify audio or offline files.
+recordings on this computer, not Spotify audio or offline files. Without a
+connected Spotify app, **Settings → Account** shows **Local**.
 
 ### Import a YouTube playlist
 
