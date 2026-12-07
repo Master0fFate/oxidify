@@ -185,6 +185,10 @@ jobs:
             tar czf "$name.tar.gz" "$name"
           fi
 
+      - name: Stage Windows installer runtime
+        if: runner.os == 'Windows'
+        run: python third_party/node/stage.py --target ${{ matrix.target }} --output "$env:RUNNER_TEMP\oxidify-runtime"
+
       # Inno Setup ships with the runner image. PowerShell, because bash on
       # Windows rewrites /D... arguments as paths.
       - name: Installer
@@ -197,7 +201,7 @@ jobs:
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           & $iscc "/DVersion=$version" "/DArch=$arch" `
             "/DBinary=$PWD\target\${{ matrix.target }}\release\oxidify.exe" `
-            "/DOutputDir=$PWD\dist" packaging\windows\oxidify.iss
+            "/DRuntimeDir=$env:RUNNER_TEMP\oxidify-runtime" "/DOutputDir=$PWD\dist" packaging\windows\oxidify.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke-test Windows x64 installer
@@ -214,6 +218,21 @@ jobs:
           if ($actual -notmatch "^$([regex]::Escape($version))(\.0)?$") { throw "Installed version is $actual, expected $version" }
           python packaging/verify_release.py installed --tag $env:RELEASE_TAG --directory $destination --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Installed payload verification failed' }
+          foreach ($file in @('node.exe', 'node-LICENSE.txt')) {
+            $installed = Join-Path $destination "runtime\$file"
+            $staged = Join-Path $env:RUNNER_TEMP "oxidify-runtime\$file"
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash $staged).Hash) { throw "Installed runtime differs: $file" }
+          }
+          $savedPath = $env:Path
+          try {
+            $env:Path = "$env:SystemRoot\System32"
+            $node = Join-Path $destination 'runtime\node.exe'
+            $actual = 'console.log(process.version + "/" + process.arch)' | & $node --permission -
+            $expected = "v$((Get-Item $node).VersionInfo.ProductVersion)/x64"
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw "Unexpected installed runtime: $actual (expected $expected)" }
+          } finally {
+            $env:Path = $savedPath
+          }
           # Simulate the app having exited before Setup's Preparing to Install step.
           $exited = Start-Process $env:ComSpec -ArgumentList @('/d', '/c', 'exit') -NoNewWindow -PassThru -Wait
           $updateFlags = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', "/OXIDIFYUPDATEPID=$($exited.Id)", "/OXIDIFYFROMVERSION=$version")
@@ -229,7 +248,8 @@ jobs:
           $new = "$($old.Major).$($old.Minor).$($old.Build + 1)"
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DVersion=$new" '/DArch=x86_64' "/DBinary=$replacement" "/DOutputDir=$fixture" packaging\windows\oxidify.iss
+          & $iscc "/DVersion=$new" '/DArch=x86_64' "/DBinary=$replacement" `
+            "/DRuntimeDir=$env:RUNNER_TEMP\oxidify-runtime" "/DOutputDir=$fixture" packaging\windows\oxidify.iss
           if ($LASTEXITCODE -ne 0) { throw 'Test upgrade installer compilation failed' }
           $upgrade = Join-Path $fixture "oxidify-v$new-x86_64-pc-windows-msvc-setup.exe"
           $wrongDir = Join-Path $env:RUNNER_TEMP 'oxidify wrong destination'
@@ -240,7 +260,9 @@ jobs:
           if ((Get-FileHash $binary).Hash -ne (Get-FileHash $replacement).Hash) { throw 'Automatic upgrade did not replace the installed executable' }
           $uninstall = Start-Process (Join-Path $destination 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed: $($uninstall.ExitCode)" }
-          if (Test-Path $binary) { throw 'Uninstaller left the binary behind' }
+          if ((Test-Path $binary) -or (Test-Path (Join-Path $destination 'runtime\node.exe'))) {
+            throw 'Uninstaller left an executable behind'
+          }
 
       - name: Validate archives and record source provenance
         shell: bash

@@ -180,19 +180,19 @@ impl YtDlp {
     }
 
     async fn run(&self, args: &[&str], timeout: Duration, operation: Operation) -> Result<String> {
-        let (cookies, node) = if operation == Operation::Playlist {
-            (None, None)
-        } else {
-            let stored = self.cookies.clone();
-            tokio::task::spawn_blocking(move || {
-                let node = (operation == Operation::Stream)
-                    .then(node_runtime)
-                    .flatten();
-                (RunCookies::copy(&stored), node)
-            })
-            .await
-            .unwrap_or_default()
-        };
+        let stored = self.cookies.clone();
+        let (cookies, bundled, node) = tokio::task::spawn_blocking(move || {
+            let bundled = bundled_node();
+            let node = (operation == Operation::Stream)
+                .then(|| bundled.clone().or_else(node_runtime))
+                .flatten();
+            let cookies = (operation != Operation::Playlist)
+                .then(|| RunCookies::copy(&stored))
+                .flatten();
+            (cookies, bundled.is_some(), node)
+        })
+        .await
+        .unwrap_or_default();
         let mut command = Command::new(&self.binary);
         command
             .env("TMP", &self.scratch_dir)
@@ -202,10 +202,13 @@ impl YtDlp {
             .env_remove("OTEL_DENO")
             .args(["--ignore-config", "--no-update", "--cache-dir"])
             .arg(&self.cache_dir);
+        if bundled {
+            command.arg("--no-js-runtimes");
+        }
         if let Some(node) = node {
             command
                 .arg("--js-runtimes")
-                .arg(node)
+                .arg(node_argument(node))
                 .env_remove("NODE_OPTIONS")
                 .env_remove("NODE_PATH");
         }
@@ -234,14 +237,32 @@ impl YtDlp {
             command.arg("--cookies").arg(cookies.path());
         }
         command.args(args);
-        capture(command, timeout, operation, cookies.is_some()).await
+        capture(command, timeout, operation, cookies.is_some(), bundled).await
     }
 }
 
-fn node_runtime() -> Option<OsString> {
+fn bundled_node() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let node = exe.parent()?.join("runtime").join("node.exe");
+        if node.is_absolute() && node.is_file() {
+            return Some(node);
+        }
+    }
+    None
+}
+
+fn node_argument(node: PathBuf) -> OsString {
+    let mut runtime = OsString::from("node:");
+    runtime.push(node);
+    runtime
+}
+
+fn node_runtime() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let executable = if cfg!(windows) { "node.exe" } else { "node" };
-    let node = std::env::split_paths(&path)
+    std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(executable))
         .find(|candidate| {
@@ -256,10 +277,7 @@ fn node_runtime() -> Option<OsString> {
                 }
             }
             metadata.is_file()
-        })?;
-    let mut runtime = OsString::from("node:");
-    runtime.push(node);
-    Some(runtime)
+        })
 }
 
 fn sanitize_query(query: &str) -> String {
@@ -277,6 +295,7 @@ async fn capture(
     timeout: Duration,
     operation: Operation,
     with_cookies: bool,
+    bundled_runtime: bool,
 ) -> Result<String> {
     command
         .stdout(Stdio::piped())
@@ -386,10 +405,13 @@ async fn capture(
             if detail.contains("Requested format is not available") {
                 if err.contains("Signature solving failed")
                     || err.contains("n challenge solving failed")
+                    || err.contains("No supported JavaScript runtime could be found")
                 {
-                    anyhow::bail!(
+                    anyhow::bail!(if bundled_runtime {
+                        "yt-dlp could not solve YouTube's format challenge. To repair the bundled runtime, run the Oxidify installer again. If you use your own yt-dlp, check that it includes the challenge scripts."
+                    } else {
                         "yt-dlp could not solve YouTube's format challenge. Install Deno 2.3+ or Node.js 22+ on PATH and restart Oxidify. If you use your own yt-dlp, check that it includes the challenge scripts."
-                    );
+                    });
                 }
                 anyhow::bail!("YouTube did not provide a playable AAC/M4A or MP3 stream.");
             }

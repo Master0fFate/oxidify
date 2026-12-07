@@ -99,6 +99,10 @@ installer or the portable app. If you trust the download and have
 
 ### Installer
 
+Windows installers released after v1.2.0 include the JavaScript runtime needed
+for YouTube playback. Setup installs it offline alongside Oxidify without
+changing PATH.
+
 <div class="download-options">
   <a class="no-icon" href="{{ windows_x64 }}">Windows x64 installer <span>.exe</span></a>
   <a class="no-icon" href="{{ windows_arm64 }}">Windows ARM64 installer <span>.exe</span></a>
@@ -108,7 +112,8 @@ installer or the portable app. If you trust the download and have
 
 ### Portable ZIP
 
-Unpack the ZIP and run `oxidify.exe`. Portable installs update manually.
+Unpack the ZIP and run `oxidify.exe`. Portable installs update manually
+and do not include the JavaScript runtime.
 
 <div class="download-options">
   <a class="no-icon" href="{{ package }}-x86_64-pc-windows-msvc.zip">Windows x64 portable <span>.zip</span></a>

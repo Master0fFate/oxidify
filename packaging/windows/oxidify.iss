@@ -2,7 +2,7 @@
 ; binary (the release workflow does this on every tag):
 ;
 ;   iscc /DVersion=0.3.0 /DArch=x86_64 /DBinary=...\oxidify.exe ^
-;        /DOutputDir=dist packaging\windows\oxidify.iss
+;        /DRuntimeDir=... /DOutputDir=dist packaging\windows\oxidify.iss
 ;
 ; Arch is x86_64 or aarch64, as in the Rust target triple, so the installer
 ; is named like the zip next to it. It needs no administrator rights: the
@@ -21,10 +21,15 @@
 #ifndef OutputDir
   #error OutputDir must be defined on the ISCC command line
 #endif
+#ifndef RuntimeDir
+  #error RuntimeDir must be defined on the ISCC command line
+#endif
 #if Arch == "aarch64"
   #define InnoArch "arm64"
-#else
+#elif Arch == "x86_64"
   #define InnoArch "x64compatible"
+#else
+  #error Unsupported Windows architecture
 #endif
 
 #define AppName "Oxidify"
@@ -69,6 +74,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "{#Binary}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RuntimeDir}\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "{#RuntimeDir}\node-LICENSE.txt"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion

@@ -321,7 +321,10 @@ directory, and never download it at runtime. A user-installed `yt-dlp` is used
 only when its version is strictly newer than the pin. Spotify tokens are never
 sent to those tools, and the result is not Spotify audio.
 Some YouTube audio URLs need a JavaScript runtime, especially when signed in.
-Install [Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/)
+Windows installers released after v1.2.0 include a private copy of Node.js for
+yt-dlp. Setup installs it offline alongside Oxidify without changing PATH.
+For older installers, the portable ZIP, source builds, macOS, and Linux, install
+[Deno 2.3+](https://docs.deno.com/runtime/getting_started/installation/)
 or [Node.js 22+](https://nodejs.org/en/download/) on your PATH, then restart
 Oxidify. The bundled yt-dlp includes the challenge scripts; if you use your
 own yt-dlp, make sure it [includes them too](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
@@ -539,4 +542,6 @@ Oxidify stands on [librespot](https://github.com/librespot-org/librespot),
 [egui](https://github.com/emilk/egui), the [Inter](https://rsms.me/inter/)
 typeface (OFL), and [Lucide](https://lucide.dev) icons (ISC). Release builds
 may embed [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense); see
-[third_party/yt-dlp/NOTICE](third_party/yt-dlp/NOTICE).
+[third_party/yt-dlp/NOTICE](third_party/yt-dlp/NOTICE). The Windows installer
+ships an official [Node.js](https://nodejs.org/) binary and its consolidated
+license and third-party notices in `runtime/node-LICENSE.txt`.
