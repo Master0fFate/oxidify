@@ -2750,15 +2750,22 @@ fn review_card(
     let Some((_, index)) = panel.review else {
         return;
     };
+    let from_spotify = track.spotify_id.is_some();
+    let (recording_label, clear_label) = if !from_spotify && track.selected_direct {
+        ("YouTube recording", "Clear recording")
+    } else {
+        ("Current match", "Clear match")
+    };
     scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         wrapped(ui, track.label(), theme::bold(18.0), palette.text);
         if let Some(ms) = track.duration_ms {
             let seconds = ms / 1000;
+            let source = if from_spotify { "On Spotify" } else { "Length" };
             secondary(
                 ui,
                 palette,
-                format!("On Spotify · {}:{:02}", seconds / 60, seconds % 60),
+                format!("{source} · {}:{:02}", seconds / 60, seconds % 60),
             );
         }
         if remaining > 0 && !panel.direct_review {
@@ -2781,9 +2788,9 @@ fn review_card(
                 .iter()
                 .any(|candidate| candidate.id == current.id)
         }) {
-            secondary(ui, palette, "Current match");
+            secondary(ui, palette, recording_label);
             secondary(ui, palette, candidate_text(current));
-            if theme::pill_button(ui, palette, "Clear match", false).clicked() {
+            if theme::pill_button(ui, palette, clear_label, false).clicked() {
                 actions.push(Action::ResetLocalPlaylistMatch {
                     playlist,
                     track: index,
@@ -2826,8 +2833,8 @@ fn review_card(
                     secondary(ui, palette, candidate_details(choice));
                     ui.horizontal_wrapped(|ui| {
                         if current {
-                            secondary(ui, palette, "Current match");
-                            if theme::pill_button(ui, palette, "Clear match", false).clicked() {
+                            secondary(ui, palette, recording_label);
+                            if theme::pill_button(ui, palette, clear_label, false).clicked() {
                                 actions.push(Action::ResetLocalPlaylistMatch {
                                     playlist,
                                     track: index,

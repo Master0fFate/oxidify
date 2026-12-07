@@ -209,8 +209,10 @@ with Spotify Connect. If Spotify stops a queue request partway through,
 check the queue before retrying. Use the playlist’s **More** menu to rename
 it or add songs. Use each song’s menu to move it up or down or remove it.
 **Add tracks** accepts one artist and title per line or Spotify track links,
-up to 5,000 songs. In a match's review, **Clear match** drops a selected
-recording so **Find matches** can search for it again.
+up to 5,000 songs. A recording reviewed from a YouTube import is labeled
+**YouTube recording**. **Clear recording** removes the saved choice from the
+local entry. For a matched song, **Clear match** lets **Find matches** look
+for a recording again.
 
 Choose **Preview on YouTube Music** to open a suggested recording in your
 browser. YouTube Music handles playback, track availability, and ads.

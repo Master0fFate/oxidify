@@ -236,8 +236,8 @@ playlists in Oxidify:
   Music playlist links, one per line. No YouTube sign-in is needed. Oxidify
   keeps the original recordings and order, skips unavailable entries, and
   uses the playlist’s own artwork when YouTube exposes it, or the first
-  available recording’s thumbnail otherwise. It does not search for
-  replacement recordings.
+  available recording’s thumbnail otherwise. These entries are saved YouTube
+  recordings, not Spotify matches, and no replacement search runs on import.
 - **From a Spotify export file:** Request your [Spotify account
   data](https://www.spotify.com/account/privacy/). When it arrives,
   choose **Choose Spotify export file** on the opening screen, or
