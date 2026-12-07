@@ -204,8 +204,10 @@ or YouTube video link, then choose **Check link**. YouTube returns the title
 and uploader; check them before choosing **Use linked recording**. This checks
 that YouTube recognizes the video, not that it is the right song or will play.
 If the linked video cannot play, Oxidify reports the error rather than choosing a
-replacement. If the playlist changes during review, reopen the song and check
-the link again.
+replacement. Check the same video in your browser. If it plays there but not in
+Oxidify, a generic yt-dlp error does not establish that the saved cookies are at
+fault. If the playlist changes during review, reopen the song and check the link
+again.
 Choose a recording manually or use **Use suggested recordings →
 Save suggested recordings** to save eligible candidates in one step. A
 suggestion is still not verified Spotify metadata. Existing choices stay

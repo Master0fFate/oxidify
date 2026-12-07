@@ -1579,6 +1579,17 @@ async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+fn chosen_recording_error(error: &str) -> String {
+    let period = if error.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!(
+        "Couldn’t play the chosen YouTube recording: {error}{period} Check the link or choose another recording."
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn resolve_and_stream(
     config: &AlternateConfig,
@@ -1612,9 +1623,7 @@ async fn resolve_and_stream(
                     send(Job::TransportFailed {
                         token,
                         uri: track.uri.clone(),
-                        error: format!(
-                            "Couldn’t play the chosen YouTube recording: {error}. Check the link or choose another recording."
-                        ),
+                        error: chosen_recording_error(&error),
                     });
                     return;
                 }
@@ -1660,9 +1669,7 @@ async fn resolve_and_stream(
             Job::TransportFailed {
                 token,
                 uri: track.uri.clone(),
-                error: format!(
-                    "Couldn’t play the chosen YouTube recording: {error} Check the link or choose another recording."
-                ),
+                error: chosen_recording_error(error),
             }
         } else {
             Job::MatchFailed {

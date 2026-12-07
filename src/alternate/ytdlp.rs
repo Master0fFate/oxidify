@@ -415,11 +415,17 @@ async fn capture(
                 }
                 anyhow::bail!("YouTube did not provide a playable AAC/M4A or MP3 stream.");
             }
-            if with_cookies {
-                anyhow::bail!(
-                    "yt-dlp could not resolve YouTube audio using the saved cookies. Check that the video plays in your signed-in browser."
-                );
+            if [
+                "This video is unavailable",
+                "Video unavailable",
+                "This video is not available",
+            ]
+            .iter()
+            .any(|message| detail.contains(message))
+            {
+                anyhow::bail!("YouTube reported that this video is unavailable.");
             }
+            anyhow::bail!("yt-dlp could not resolve YouTube audio.");
         }
         anyhow::bail!("yt-dlp failed: {detail}");
     }

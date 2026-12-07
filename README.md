@@ -347,6 +347,9 @@ private window that you then close tends to keep working longer. You are respons
 for the endpoint and any binary you run, and for their terms of use. Nothing
 here is approved or authorized by Spotify or by YouTube, and Oxidify makes no
 claim that it is.
+If a linked or imported YouTube recording fails to play, Oxidify keeps that
+choice. Check the same video in your browser. A generic yt-dlp lookup failure
+does not tell you whether the saved cookies were accepted.
 Podcasts are not supported in that mode. Weak matches are never played.
 Playback starts when audio headers are in, not after a fixed time buffer,
 and the player bar then shows the matched recording's own length, which
