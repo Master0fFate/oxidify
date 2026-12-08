@@ -33,6 +33,7 @@ pub struct FetchPolicy {
     pub dishonest_retries: u32,
     pub transient_retries: u32,
     pub max_refresh: u32,
+    pub count_refresh_time_in_backoff: bool,
 }
 
 impl FetchPolicy {
@@ -45,6 +46,7 @@ impl FetchPolicy {
             dishonest_retries: 2,
             transient_retries: 8,
             max_refresh: 6,
+            count_refresh_time_in_backoff: false,
         }
     }
 
@@ -58,6 +60,7 @@ impl FetchPolicy {
             dishonest_retries: 2,
             transient_retries: 6,
             max_refresh: 4,
+            count_refresh_time_in_backoff: false,
         }
     }
 }
@@ -433,8 +436,15 @@ enum StreamDone {
 }
 
 impl FetchCtx<'_> {
-    async fn wait_backoff(&mut self, retry_after: Option<Duration>) -> Result<(), FetchErr> {
-        let delay = self.backoff.max(retry_after.unwrap_or_default());
+    async fn wait_backoff(
+        &mut self,
+        retry_after: Option<Duration>,
+        elapsed: Duration,
+    ) -> Result<(), FetchErr> {
+        let delay = self
+            .backoff
+            .saturating_sub(elapsed)
+            .max(retry_after.unwrap_or_default());
         self.backoff = self.backoff.saturating_mul(2).min(self.policy.retry_cap);
         backoff_wait(self.buffer, delay, retry_after.is_none()).await
     }
@@ -463,7 +473,7 @@ impl FetchCtx<'_> {
                 return Err(permanent("Couldn't read matched audio."));
             }
         }
-        self.wait_backoff(None).await
+        self.wait_backoff(None, Duration::ZERO).await
     }
 
     async fn retry_transient(
@@ -477,7 +487,7 @@ impl FetchCtx<'_> {
             self.buffer.fail(message.clone());
             return Err(permanent(message));
         }
-        self.wait_backoff(retry_after).await
+        self.wait_backoff(retry_after, Duration::ZERO).await
     }
 
     async fn on_request_err(&mut self, error: FetchErr) -> Result<(), FetchErr> {
@@ -497,16 +507,24 @@ impl FetchCtx<'_> {
         }
         self.refreshes = self.refreshes.saturating_add(1);
         let partial_url = (self.buffer.filled_bytes() > 0).then_some(self.url.as_str());
-        match refresh_stream(self.lookup, self.video_id, self.hint, partial_url).await {
+        let started = tokio::time::Instant::now();
+        let elapsed = match refresh_stream(self.lookup, self.video_id, self.hint, partial_url).await
+        {
             Ok((url, headers)) => {
+                let renewed = self.url != url;
                 self.url = url;
                 self.headers = headers;
+                if renewed && self.policy.count_refresh_time_in_backoff {
+                    started.elapsed()
+                } else {
+                    Duration::ZERO
+                }
             }
             Err(FetchErr::Permanent(message)) => return Err(FetchErr::Permanent(message)),
             Err(FetchErr::Cancelled) => return Err(FetchErr::Cancelled),
-            Err(FetchErr::Expired | FetchErr::Transient(_, _)) => {}
-        }
-        self.wait_backoff(None).await
+            Err(FetchErr::Expired | FetchErr::Transient(_, _)) => Duration::ZERO,
+        };
+        self.wait_backoff(None, elapsed).await
     }
 }
 

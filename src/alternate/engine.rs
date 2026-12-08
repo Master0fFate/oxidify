@@ -1871,7 +1871,10 @@ async fn resolve_and_stream(
             stream.http_headers.clone(),
             &buffer,
             &mut on_ready,
-            FetchPolicy::production(),
+            FetchPolicy {
+                count_refresh_time_in_backoff: !wait_for_download,
+                ..FetchPolicy::production()
+            },
             Some(lookup),
             Some(video_id.as_str()),
             Some(&hint),

@@ -359,7 +359,9 @@ next track if you enable that setting. Loading a playlist preserves newer
 pause/play intent and each manually queued occurrence, even when its URI
 also appears in the arriving context. Network stalls and transient HTTP
 errors retry with bounded backoff, keep received ranges, and refresh expired
-media URLs. Media rate limits respect the server's `Retry-After` cooldown;
+media URLs. In Performance mode, obtaining a replacement URL counts toward
+that retry's backoff, instead of waiting the entire delay again afterward.
+Media rate limits respect the server's `Retry-After` cooldown;
 stopping cancels the wait. After a skip or a new selection, up to two previous
 recordings can finish downloading in the background while the selected song
 starts; only fully downloaded recordings are reused from this in-memory
