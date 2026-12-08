@@ -320,10 +320,11 @@ mod windows_profile {
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
         CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
         GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, INHERIT_ONLY_ACE,
-        InitializeAcl, IsValidAcl, IsValidSid, LookupAccountNameW, OBJECT_INHERIT_ACE,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION,
-        TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser, WinBuiltinAdministratorsSid,
+        INHERITED_ACE, InitializeAcl, IsValidAcl, IsValidSid, IsWellKnownSid, LookupAccountNameW,
+        NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT,
+        SE_DACL_PROTECTED, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+        TokenElevation, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
         WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
@@ -981,7 +982,7 @@ mod windows_profile {
                     .map_err(at(root_scope))?;
             }
             root_descriptor
-                .require_trusted_dacl(&trusted, components.peek().is_none())
+                .require_trusted_dacl(&trusted, components.peek().is_none(), false)
                 .map_err(at(root_scope))?;
             let mut handles = vec![root];
             let mut absolute = volume;
@@ -1343,10 +1344,15 @@ mod windows_profile {
             if !trusted.contains(self.owner) {
                 return Err(reject(Policy::UntrustedDirectoryOwner));
             }
-            self.require_trusted_dacl(trusted, parent)
+            self.require_trusted_dacl(trusted, parent, true)
         }
 
-        fn require_trusted_dacl(&self, trusted: &TrustedSids, parent: bool) -> io::Result<()> {
+        fn require_trusted_dacl(
+            &self,
+            trusted: &TrustedSids,
+            parent: bool,
+            allow_owner_rights: bool,
+        ) -> io::Result<()> {
             if self.dacl.is_null() || unsafe { IsValidAcl(self.dacl) } == 0 {
                 return Err(reject(Policy::DaclMissingOrInvalid));
             }
@@ -1370,7 +1376,8 @@ mod windows_profile {
                     return Err(reject(Policy::AclEntryMissing));
                 }
                 let header = unsafe { &*ace.cast::<ACE_HEADER>() };
-                if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 || header.AceType == 1 {
+                let flags = u32::from(header.AceFlags);
+                if flags & INHERIT_ONLY_ACE != 0 || header.AceType == 1 {
                     continue;
                 }
                 let length = usize::from(header.AceSize);
@@ -1383,7 +1390,17 @@ mod windows_profile {
                 if length != SID_OFFSET + sid_len {
                     return Err(reject(Policy::InvalidAclEntryLength));
                 }
-                if mask & mutable != 0 && !trusted.contains(sid_bytes.cast()) {
+                let ace_sid = sid_bytes.cast();
+                if mask & mutable != 0
+                    && !trusted.contains(ace_sid)
+                    && !(allow_owner_rights
+                        && flags & !(INHERITANCE | NO_PROPAGATE_INHERIT_ACE | INHERITED_ACE) == 0
+                        && self
+                            .require_owner(trusted.user, Policy::UntrustedDirectoryOwner)
+                            .is_ok()
+                        && unsafe { IsValidSid(ace_sid) } != 0
+                        && unsafe { IsWellKnownSid(ace_sid, WinCreatorOwnerRightsSid) } != 0)
+                {
                     return Err(reject(Policy::UntrustedDirectoryWriteAccess));
                 }
             }
