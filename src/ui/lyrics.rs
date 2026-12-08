@@ -180,7 +180,24 @@ fn cover_alone(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, span: Rect) {
     let ui = &mut note_ui;
     match &app.lyrics {
         Loadable::NotLoaded | Loadable::Loading => {
-            theme::text(ui, "Loading…", theme::semibold(13.0), palette.secondary);
+            if let Some(error) = app.lyrics_playback_error() {
+                theme::text(
+                    ui,
+                    "Lyrics unavailable",
+                    theme::semibold(13.0),
+                    palette.text,
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(error)
+                            .font(theme::regular(13.0))
+                            .color(palette.secondary),
+                    )
+                    .wrap(),
+                );
+            } else {
+                theme::text(ui, "Loading…", theme::semibold(13.0), palette.secondary);
+            }
         }
         Loadable::Failed(error) => {
             let message = format!("Couldn't fetch the lyrics: {error}");
@@ -270,7 +287,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
     };
     let lyrics = match &app.lyrics {
         Loadable::NotLoaded | Loadable::Loading => {
-            widgets::loading_row(ui, &palette);
+            if let Some(error) = app.lyrics_playback_error() {
+                widgets::empty_state(ui, &palette, Icon::Mic, "Lyrics unavailable", error);
+            } else {
+                widgets::loading_row(ui, &palette);
+            }
             return;
         }
         Loadable::Failed(error) => {

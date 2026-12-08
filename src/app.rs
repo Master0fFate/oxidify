@@ -350,6 +350,8 @@ pub struct App {
     pub lyrics_uri: Option<String>,
     /// `Loaded(None)` when nobody has transcribed the track.
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
+    lyrics_deferred: bool,
+    lyrics_request_id: u64,
     /// Whether the panel scrolls to the line being sung. Off once the
     /// reader scrolls by hand, on again with the Follow button or a new
     /// track.
@@ -656,6 +658,8 @@ impl App {
             fullscreen_reached: false,
             lyrics_uri: None,
             lyrics: Loadable::NotLoaded,
+            lyrics_deferred: false,
+            lyrics_request_id: 0,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -1649,8 +1653,11 @@ impl App {
                     self.accents.insert(url, tint);
                 }
                 Event::Error(message) => self.toast_error(message),
-                Event::Lyrics { uri, result } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                Event::Lyrics { id, uri, result } => {
+                    if id == self.lyrics_request_id
+                        && !self.lyrics_deferred
+                        && self.lyrics_uri.as_deref() == Some(uri.as_str())
+                    {
                         self.lyrics = match result {
                             Ok(found) => Loadable::Loaded(found),
                             Err(error) => Loadable::Failed(error),
@@ -1930,6 +1937,7 @@ impl App {
         } else if matches!(self.local_playback, LocalPlayback::Failed(_)) {
             self.pending_local_playlist = None;
         }
+        self.resume_deferred_lyrics();
     }
 
     fn reset_data(&mut self) {
@@ -1983,6 +1991,12 @@ impl App {
 
     fn handle_local(&mut self, state: LocalState) {
         let track_changed = state.track != self.local.track;
+        let alternate = matches!(self.local_playback, LocalPlayback::AlternateReady { .. });
+        let lyrics_track_changed = alternate
+            && (state.is_active() != self.local.is_active()
+                || (track_changed
+                    && state.track.as_ref().map(|track| &track.uri)
+                        != self.local.track.as_ref().map(|track| &track.uri)));
         let new_recording = state.playback == Playback::Playing
             && (state.resolved_video_id != self.local.resolved_video_id
                 || track_changed
@@ -2058,13 +2072,12 @@ impl App {
                 }
             }
         }
-        let rebuild_alternate_queue =
-            matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
-                && (!matches!(self.queue, Loadable::Loaded(_))
-                    || self.queue_revision != state.queue_revision
-                    || track_changed
-                    || state.queue != self.local.queue
-                    || state.source_label != self.local.source_label);
+        let rebuild_alternate_queue = alternate
+            && (!matches!(self.queue, Loadable::Loaded(_))
+                || self.queue_revision != state.queue_revision
+                || track_changed
+                || state.queue != self.local.queue
+                || state.source_label != self.local.source_label);
         if self.local.is_active() && !state.is_active() {
             self.poll_remote_soon();
         }
@@ -2076,14 +2089,31 @@ impl App {
             self.local.volume = volume;
         }
         self.sync_keep_awake();
-        if matches!(self.local_playback, LocalPlayback::AlternateReady { .. }) {
+        if alternate {
             if rebuild_alternate_queue {
                 self.set_local_queue();
             }
             self.queue_fetched_at = Some(Instant::now());
         }
-        if track_changed {
+        let lyrics_track_changed = lyrics_track_changed
+            && self
+                .playback_item_uri()
+                .is_some_and(|uri| self.lyrics_uri.as_deref() != Some(uri));
+        if lyrics_track_changed {
+            self.lyrics_uri = None;
+            self.lyrics_deferred = false;
+            self.lyrics = Loadable::NotLoaded;
+        }
+        if track_changed || lyrics_track_changed {
             self.on_now_playing_changed();
+        }
+        if lyrics_track_changed
+            && self.local.is_active()
+            && (self.show_lyrics_panel || self.fullscreen_lyrics)
+        {
+            self.request_lyrics();
+        } else {
+            self.resume_deferred_lyrics();
         }
         if reconnected {
             if let Some(request) = self.queued_play.take() {
@@ -2223,7 +2253,9 @@ impl App {
         {
             self.refresh_queue(true);
         }
-        if self.show_lyrics_panel || self.fullscreen_lyrics {
+        if !(now.local && matches!(self.local_playback, LocalPlayback::AlternateReady { .. }))
+            && (self.show_lyrics_panel || self.fullscreen_lyrics)
+        {
             self.request_lyrics();
         }
         if self.show_now_playing_panel {
@@ -2252,26 +2284,66 @@ impl App {
         }
     }
 
+    fn alternate_lyrics_blocked(&self) -> bool {
+        self.local.is_active()
+            && matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
+            && match self.local.playback {
+                Playback::Loading => true,
+                Playback::Playing => !self.local.alternate_pcm_started,
+                Playback::Paused => self.local.error.is_some(),
+                Playback::Stopped => false,
+            }
+    }
+
+    pub(crate) fn lyrics_playback_error(&self) -> Option<&str> {
+        if self.lyrics_deferred
+            && self.local.playback == Playback::Paused
+            && !self.local.loading
+            && self.alternate_lyrics_blocked()
+        {
+            return self.local.error.as_deref();
+        }
+        None
+    }
+
+    fn resume_deferred_lyrics(&mut self) {
+        if self.lyrics_deferred
+            && (self.show_lyrics_panel || self.fullscreen_lyrics)
+            && !self.alternate_lyrics_blocked()
+        {
+            self.request_lyrics();
+        }
+    }
+
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
         let Some(now) = self.now_playing() else {
             return;
         };
+        let defer = self.alternate_lyrics_blocked();
         if self.lyrics_uri.as_deref() == Some(now.uri.as_str())
             && !matches!(self.lyrics, Loadable::NotLoaded | Loadable::Failed(_))
+            && (!self.lyrics_deferred || defer)
         {
             return;
         }
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
+        self.lyrics_deferred = false;
         if now.is_episode || self.offline {
             self.lyrics = Loadable::Loaded(None);
             return;
         }
         self.lyrics = Loadable::Loading;
+        if defer {
+            self.lyrics_deferred = true;
+            return;
+        }
+        self.lyrics_request_id = self.lyrics_request_id.wrapping_add(1);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
+            id: self.lyrics_request_id,
             uri: now.uri,
             query: crate::lyrics::Query {
                 artist: now
@@ -5059,6 +5131,7 @@ impl App {
                         if uri != previous_uri && !self.local.is_active() {
                             self.on_now_playing_changed();
                         }
+                        self.resume_deferred_lyrics();
                     }
                     Err(error) if error.is_premium_required() && !self.is_confirmed_premium() => {
                         self.apply_free_alternate_mode();

@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use super::AlternateConfig;
 use super::audio::{AudioOutput, OutputStatus, RodioOutput, volume_f32};
 use super::buffer::SharedAudio;
-use super::decode::{DecodeHandle, DurationProbe, FormatHint, PcmSource, spawn_decoder};
+use super::decode::{DecodeHandle, FormatHint, PcmProbe, PcmSource, spawn_decoder};
 use super::fetch::{self, FetchPolicy};
 use super::hydrate::{
     MAX_TRACKS, autoplay_tracks, expand_load, known_queue, offset_index, seed_queue,
@@ -241,8 +241,8 @@ struct Engine {
     outgoing_media: Option<Prefetched>,
     recent_audio: VecDeque<RecentAudio>,
     pending: Option<PendingPlay>,
-    /// Where the playing audio's own length can be read, once decoded.
-    active_duration: Option<DurationProbe>,
+    active_pcm: Option<PcmProbe>,
+    pcm_started: bool,
     overlap_uri: Option<String>,
     overlap_forward: bool,
     overlap_paused: bool,
@@ -295,7 +295,8 @@ async fn run(
         outgoing_media: None,
         recent_audio: VecDeque::new(),
         pending: None,
-        active_duration: None,
+        active_pcm: None,
+        pcm_started: false,
         overlap_uri: None,
         overlap_forward: false,
         overlap_paused: false,
@@ -372,10 +373,17 @@ impl Engine {
     }
 
     fn emit(&self) {
+        self.emit_with_loading(false);
+    }
+
+    fn emit_with_loading(&self, loading: bool) {
         if self.cancelled() {
             return;
         }
-        (self.notify)(EngineEvent::State(self.session.snapshot()));
+        let mut state = self.session.snapshot();
+        state.loading = loading;
+        state.alternate_pcm_started = state.playback == Playback::Playing && self.pcm_started;
+        (self.notify)(EngineEvent::State(state));
     }
 
     fn abort_jobs(&mut self) {
@@ -447,7 +455,8 @@ impl Engine {
         self.active_media = None;
         self.outgoing_media = None;
         self.active_hint = None;
-        self.active_duration = None;
+        self.active_pcm = None;
+        self.pcm_started = false;
         self.overlap_uri = None;
         self.overlap_paused = false;
         if let Some(prefetch) = self.prefetch.take() {
@@ -1380,7 +1389,7 @@ impl Engine {
         if now.abs_diff(pending.start_ms) >= SEEK_MATERIAL_MS {
             decode.seek(now);
         }
-        let probe = pcm.duration_probe();
+        let probe = pcm.probe();
         let paused = if pending.reattach {
             self.session.playback() == Playback::Paused
         } else {
@@ -1388,7 +1397,7 @@ impl Engine {
         };
         match self.output.play_pcm(pcm, decode, paused) {
             Ok(_) if pending.reattach => {
-                self.active_duration = Some(probe);
+                self.active_pcm = Some(probe);
                 match self.session.playback() {
                     Playback::Paused => self.output.pause(),
                     Playback::Playing => {
@@ -1415,7 +1424,8 @@ impl Engine {
                     self.output.pause();
                     self.session.set_paused();
                 }
-                self.active_duration = Some(probe);
+                self.active_pcm = Some(probe);
+                self.pcm_started = false;
                 if let Some(ms) = info.duration_ms {
                     self.session.set_current_duration(ms);
                 }
@@ -1430,8 +1440,11 @@ impl Engine {
     fn fail_or_skip(&mut self, message: String) {
         self.output.stop();
         self.session.set_error(message);
-        self.emit();
-        if self.config.skip_on_miss && self.miss_skips < MAX_MISS_SKIPS {
+        let skipping = self.config.skip_on_miss
+            && self.miss_skips < MAX_MISS_SKIPS
+            && self.session.peek_ahead(1).is_some();
+        self.emit_with_loading(skipping);
+        if skipping {
             self.miss_skips = self.miss_skips.saturating_add(1);
             let advance = self.session.fail_next();
             self.follow(advance);
@@ -1518,7 +1531,7 @@ impl Engine {
     /// bar, and seeks on it, follow what is actually playing.
     fn adopt_media_duration(&mut self) {
         let Some(ms) = self
-            .active_duration
+            .active_pcm
             .as_ref()
             .and_then(|probe| probe.duration_ms())
         else {
@@ -1541,7 +1554,16 @@ impl Engine {
                 self.freeze_output_clock();
             }
             OutputStatus::Playing if self.session.playback() == Playback::Playing => {
-                self.resume_output_clock();
+                let started =
+                    !self.pcm_started && self.active_pcm.as_ref().is_some_and(PcmProbe::started);
+                self.pcm_started |= started;
+                let resume = !self.session.clock_running();
+                if resume {
+                    self.session.resume_clock();
+                }
+                if started || resume {
+                    self.emit();
+                }
             }
             OutputStatus::Ended if self.session.playback() == Playback::Playing => {
                 let advance = self.session.on_ended();
@@ -1593,16 +1615,12 @@ impl Engine {
         }
     }
 
-    fn resume_output_clock(&mut self) {
-        if self.session.playback() == Playback::Playing && !self.session.clock_running() {
-            self.session.resume_clock();
-            self.emit();
-        }
-    }
-
     fn handle_device_lost(&mut self) {
-        if self.session.playback() == Playback::Playing {
+        let was_started = std::mem::take(&mut self.pcm_started);
+        if self.session.clock_running() {
             self.freeze_output_clock();
+        } else if was_started && self.session.playback() == Playback::Playing {
+            self.emit();
         }
         if let Some(at) = self.device_retry_at
             && Instant::now() < at
@@ -1642,6 +1660,7 @@ impl Engine {
         let pos = self.session.position_now();
         let (pcm, decode) = spawn_decoder(buffer, hint, pos)
             .map_err(|error| format!("Couldn't decode audio: {error}"))?;
+        self.pcm_started = false;
         self.pending = Some(PendingPlay {
             pcm: Some(pcm),
             decode: Some(decode),

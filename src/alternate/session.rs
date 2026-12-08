@@ -631,6 +631,7 @@ impl Session {
     pub fn snapshot(&self) -> LocalState {
         LocalState {
             playback: self.playback,
+            alternate_pcm_started: false,
             loading: false,
             track: self.current().cloned(),
             resolved_video_id: self.resolved_video_id.clone(),

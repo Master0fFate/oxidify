@@ -164,6 +164,7 @@ impl LocalTrack {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LocalState {
     pub playback: Playback,
+    pub alternate_pcm_started: bool,
     /// The next track is being fetched while the last still shows as
     /// playing, as on a skip; the transport spins for it.
     pub loading: bool,

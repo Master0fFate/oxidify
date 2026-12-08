@@ -159,9 +159,12 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   with the library snapshot.
 - Oxidify has no telemetry, analytics, or hosted service. Besides Spotify
   and its album art CDN, the app contacts
-  [lrclib.net](https://lrclib.net) while the lyrics panel is open and
-  Spotify itself has no words for the track, sending the track's artist,
-  title, album, and length, and to api.github.com once a day to learn whether
+  [lrclib.net](https://lrclib.net) while lyrics are open and Spotify itself
+  has no words for the track, sending the track's artist, title, album, and
+  length. In alternate playback, new lyrics lookups wait until the output
+  starts consuming the song's decoded audio or playback pauses without an
+  error. A playback failure does not start a lyrics lookup. The app also
+  contacts api.github.com once a day to learn whether
   a newer stable Oxidify release exists. Settings can turn off automatic
   checks or request a check immediately. Checks time out after 15 seconds;
   manual failures are reported, and daily failures do not interrupt playback.

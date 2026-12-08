@@ -1,7 +1,7 @@
 //! Dedicated decoder thread and a non-blocking PCM source for the audio sink.
 
 use std::io::{ErrorKind, Read, Seek};
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -99,6 +99,7 @@ struct DecodeState {
     sample_rate: AtomicU32,
     /// The media's own length once its headers have been read; 0 until then.
     duration_ms: AtomicU32,
+    pcm_started: AtomicBool,
     epoch: AtomicU64,
     ended_epoch: AtomicU64,
     target_ms: AtomicU32,
@@ -116,6 +117,7 @@ impl DecodeState {
             channels: AtomicU16::new(0),
             sample_rate: AtomicU32::new(0),
             duration_ms: AtomicU32::new(0),
+            pcm_started: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             ended_epoch: AtomicU64::new(0),
             target_ms: AtomicU32::new(start_ms),
@@ -315,12 +317,10 @@ pub struct PcmSource {
     idx: usize,
 }
 
-/// A read-only view of the decoder's knowledge of the media's length, kept
-/// by the engine after the source itself has gone into the output.
 #[derive(Clone)]
-pub struct DurationProbe(Arc<DecodeState>);
+pub struct PcmProbe(Arc<DecodeState>);
 
-impl DurationProbe {
+impl PcmProbe {
     /// The media's own length, once the decoder has read its headers.
     pub fn duration_ms(&self) -> Option<u32> {
         match self.0.duration_ms.load(Ordering::SeqCst) {
@@ -328,11 +328,15 @@ impl DurationProbe {
             ms => Some(ms),
         }
     }
+
+    pub fn started(&self) -> bool {
+        self.0.pcm_started.load(Ordering::Relaxed)
+    }
 }
 
 impl PcmSource {
-    pub fn duration_probe(&self) -> DurationProbe {
-        DurationProbe(Arc::clone(&self.state))
+    pub fn probe(&self) -> PcmProbe {
+        PcmProbe(Arc::clone(&self.state))
     }
 
     fn pull(&mut self) -> Option<f32> {
@@ -343,6 +347,9 @@ impl PcmSource {
                     self.buf.clear();
                     self.idx = 0;
                     continue;
+                }
+                if self.idx == 0 && !self.state.pcm_started.load(Ordering::Relaxed) {
+                    self.state.pcm_started.store(true, Ordering::Relaxed);
                 }
                 let sample = self.buf[self.idx];
                 self.idx += 1;
@@ -404,7 +411,7 @@ impl Source for PcmSource {
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        self.duration_probe()
+        self.probe()
             .duration_ms()
             .map(|ms| Duration::from_millis(u64::from(ms)))
     }
@@ -1560,7 +1567,7 @@ mod tests {
         audio.write_at(0, TONE_M4A).unwrap();
         let hint = FormatHint::from_labels(Some("m4a"), Some("audio/mp4"), None);
         let (mut pcm, handle) = spawn_decoder(audio.clone(), hint, 0).unwrap();
-        let probe = pcm.duration_probe();
+        let probe = pcm.probe();
         assert!(wait_nonzero_sample(&mut pcm, Duration::from_secs(3)));
         let first = probe.duration_ms();
         assert!(

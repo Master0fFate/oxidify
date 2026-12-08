@@ -396,8 +396,12 @@ words shows just its cover with the reason beneath. `Q` adds the queue as a
 column on the right; drag its left edge to resize it.
 Oxidify requests lyrics from Spotify when local playback is authorized.
 Otherwise, or when Spotify has no lyrics for a track, it uses
-[LRCLIB](https://lrclib.net), an open database that needs no account. Podcasts
-and tracks without a transcription show an unavailable message.
+[LRCLIB](https://lrclib.net), an open database that needs no account. In
+alternate playback, the lyrics view shows loading for the new song while
+its audio starts. If you pause playback, lyrics can load without waiting for
+it to resume. If playback fails and stops on that song, the view shows the
+playback error instead of loading lyrics. Podcasts and tracks without a
+transcription show an unavailable message.
 
 ![The lyrics panel beside a playlist, following the song]({{ '/assets/images/lyrics.png' | relative_url }}){: width="2131" height="1108" }
 

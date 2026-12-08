@@ -99,7 +99,7 @@ getting started, everyday use, and how it connects to Spotify.
 - **Lyrics** beside whatever is playing, timed lines that follow the song,
   from Spotify or [LRCLIB](https://lrclib.net). `F` or `F11` fills the window
   with them, the cover large beside the words, and `Q` adds the queue as a
-  column.
+  column. Alternate playback starts audio before loading new lyrics.
 - **Click a cover** at the top of a playlist, album, artist or podcast page to
   see it enlarged.
 - **Less motion.** On Windows and macOS, Oxidify follows the system setting

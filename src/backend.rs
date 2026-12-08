@@ -663,7 +663,7 @@ pub enum Command {
 }
 
 pub struct LyricsRequest {
-    /// The track the answer is for, so a stale one is ignored.
+    pub id: u64,
     pub uri: String,
     pub query: crate::lyrics::Query,
 }
@@ -729,6 +729,7 @@ pub enum Event {
     },
     /// The words of a track, or `None` when nobody has transcribed it.
     Lyrics {
+        id: u64,
         uri: String,
         result: Result<Option<crate::lyrics::Lyrics>, String>,
     },
@@ -3221,6 +3222,7 @@ impl Worker {
                     .map_err(|error| format!("{error:#}")),
             };
             let _ = events.send(Event::Lyrics {
+                id: request.id,
                 uri: request.uri,
                 result,
             });
