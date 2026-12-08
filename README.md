@@ -266,8 +266,10 @@ are signed out, choose **Connect developer app to import** there first. You can 
 your own cover with the pencil on any imported playlist.
 [Using local playlists](docs/_guide/using-oxidify.md#local-playlists).
 
-If a web sign-in import fails, use the [live import diagnostics](debug/)
-to see which check failed without sharing the full app log.
+If web import fails while reading playlists, use the [live import diagnostics](debug/)
+without sharing the full app log. If Windows blocks sign-in with `WSP-location`
+and `untrusted-directory-write-access` at ancestor depth 2, use the
+[read-only profile location check](debug/#windows-sign-in-profile-location).
 
 ## Sign in
 

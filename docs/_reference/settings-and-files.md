@@ -154,10 +154,12 @@ oxidify [OPTIONS]
 `oxidify.log` in the state directory is what to attach to a bug report:
 it contains the last run's output, including the additional lines printed by
 `oxidify -v`. If the app crashed, attach `panic.log` from the same directory
-as well. For a Spotify web import failure, use the
+as well. For failures while reading Spotify web playlists, use the
 [live import reader](https://github.com/Master0fFate/oxidify/tree/main/debug)
-instead. It reads the running app's log and prints only recognized import
-stages and reason codes.
+instead. It reads the app's log and prints only recognized import stages and
+reason codes. For the Windows `WSP-location` ancestor depth 2 write-access
+check, use the [read-only profile location check](https://github.com/Master0fFate/oxidify/tree/main/debug#windows-sign-in-profile-location)
+instead of sharing logs.
 
 ## Demo mode
 
