@@ -257,6 +257,14 @@ impl AppDirs {
         self.cache.join("library")
     }
 
+    #[cfg(windows)]
+    pub fn start_disk_cleanup(&self) {
+        let dirs = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("oxidify-disk-cleanup".into())
+            .spawn(move || crate::disk_cleanup::sweep(&dirs));
+    }
+
     pub fn ensure(&self) -> std::io::Result<()> {
         for dir in [&self.config, &self.state, &self.cache] {
             std::fs::create_dir_all(dir)?;

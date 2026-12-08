@@ -411,6 +411,10 @@ fn main() -> eframe::Result<()> {
     };
     let fresh_profile = dirs.is_fresh_profile();
     keep_log(&log_file, dirs.log_file());
+    #[cfg(windows)]
+    if instance.is_some() {
+        dirs.start_disk_cleanup();
+    }
 
     // A capture run is a throwaway process next to the real one: no tray
     // icon of its own, and no second MPRIS service to fight over media keys.

@@ -10,6 +10,8 @@ pub mod bidi;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod discord;
+#[cfg(windows)]
+mod disk_cleanup;
 pub mod eq;
 pub mod history;
 pub mod images;

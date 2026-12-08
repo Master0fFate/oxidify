@@ -250,33 +250,62 @@ pub async fn download(
     }
 }
 
-fn new_download_directory() -> std::io::Result<tempfile::TempDir> {
-    #[cfg(windows)]
-    {
-        let cache = crate::paths::AppDirs::discover().cache.join("updates");
-        std::fs::create_dir_all(&cache)?;
-        // A Windows installer keeps its downloaded EXE open until it exits.
-        // Remove old staging directories on the next update, after a grace period.
-        if let Ok(entries) = std::fs::read_dir(&cache) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("download-")
-                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && entry
-                        .metadata()
-                        .and_then(|metadata| metadata.modified())
-                        .is_ok_and(|modified| {
-                            modified.elapsed().is_ok_and(|age| age > 7 * CHECK_INTERVAL)
-                        })
-                {
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
-            }
-        }
-        tempfile::Builder::new()
-            .prefix("download-")
-            .tempdir_in(cache)
+#[cfg(windows)]
+const DOWNLOAD_PREFIX: &str = "download-";
+#[cfg(windows)]
+const DOWNLOAD_SUFFIX_LEN: usize = 6;
+
+#[cfg(windows)]
+pub(crate) fn is_windows_download_dir(name: &str) -> bool {
+    name.strip_prefix(DOWNLOAD_PREFIX).is_some_and(|suffix| {
+        suffix.len() == DOWNLOAD_SUFFIX_LEN
+            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn is_windows_package(name: &str) -> bool {
+    name.strip_prefix("oxidify-v")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(version, suffix)| {
+            matches!(
+                suffix,
+                "x86_64-pc-windows-msvc-setup.exe" | "aarch64-pc-windows-msvc-setup.exe"
+            ) && is_newer(version, LAST_LEGACY_WINDOWS_RELEASE)
+        })
+}
+
+#[cfg(windows)]
+struct WindowsStaging {
+    _pin: std::fs::File,
+    dir: tempfile::TempDir,
+}
+
+#[cfg(windows)]
+impl WindowsStaging {
+    fn path(&self) -> &Path {
+        self.dir.path()
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+
+    fn keep(self) {
+        let _ = self.dir.keep();
+    }
+}
+
+#[cfg(windows)]
+fn new_download_directory() -> std::io::Result<WindowsStaging> {
+    let root = crate::paths::AppDirs::discover().cache.join("updates");
+    std::fs::create_dir_all(&root)?;
+    let dir = tempfile::Builder::new()
+        .prefix(DOWNLOAD_PREFIX)
+        .rand_bytes(DOWNLOAD_SUFFIX_LEN)
+        .tempdir_in(&root)?;
+    let _pin = crate::disk_cleanup::pin_directory(dir.path(), 0)?;
+    Ok(WindowsStaging { _pin, dir })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn new_download_directory() -> std::io::Result<tempfile::TempDir> {
     tempfile::Builder::new().prefix("oxidify-update-").tempdir()
 }
 
@@ -351,7 +380,7 @@ pub struct PreparedUpdate {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     update: unix::PlatformUpdate,
     #[cfg(windows)]
-    staging: tempfile::TempDir,
+    staging: WindowsStaging,
     #[cfg(windows)]
     directory: PathBuf,
     #[cfg(windows)]
@@ -376,7 +405,7 @@ impl PreparedUpdate {
         #[cfg(windows)]
         {
             windows::install(&self.directory, &self.package, &self.version)?;
-            let _ = self.staging.keep();
+            self.staging.keep();
             Ok(())
         }
     }

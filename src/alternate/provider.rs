@@ -228,6 +228,7 @@ impl Resolver {
                 cookies::sweep_scratch(&cookies);
             }
             let scratch = ytdlp_dir.join("ytdlp-tmp");
+            #[cfg(not(windows))]
             if previous.is_none() {
                 let _ = std::fs::remove_dir_all(&scratch);
             }

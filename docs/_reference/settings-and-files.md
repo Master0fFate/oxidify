@@ -31,7 +31,8 @@ Oxidify follows each platform's conventions. On Linux:
 | Account-scoped library snapshot (the playlist list and Liked Songs as last seen, at most 32 MiB each; Settings can clear it) | `~/.cache/oxidify/library/<account-id>/` | Always |
 | Last run's log | `~/.local/state/oxidify/oxidify.log` | Always |
 | Crash log | `~/.local/state/oxidify/panic.log` | Always |
-| Bundled yt-dlp, its cache, and the scratch folder it unpacks into (`bin/ytdlp-tmp/`, emptied whenever alternate playback starts) | `~/.local/state/oxidify/bin/` | Yes; the app extracts it again |
+| Bundled yt-dlp and its cache | `~/.local/state/oxidify/bin/` (`yt-dlp`, its sidecar, and `ytdlp-cache/`) | Yes; the app extracts the binary again |
+| yt-dlp unpacking scratch | `~/.local/state/oxidify/bin/ytdlp-tmp/` and `ytdlp-playlist-tmp/` | After Oxidify and yt-dlp have stopped |
 | Alternate audio match memory (video ids and stream URLs, bounded) | `~/.local/state/oxidify/bin/alternate-matches.json` | Always |
 | Listening history (the plays counted on this computer, one line each) | `~/.local/state/oxidify/history/<account-id>.jsonl` | Yes; the Your listening page can clear it too |
 
@@ -47,6 +48,15 @@ On macOS, settings, state, and the logs are in
 `%APPDATA%\master0ffate\oxidify\config`, state and the logs in
 `%LOCALAPPDATA%\master0ffate\oxidify\data`, and the caches in
 `%LOCALAPPDATA%\master0ffate\oxidify\cache`.
+
+On Windows, a limited background cleanup at startup tries to remove recognized
+yt-dlp `_MEI…` unpacking directories in `data/bin/ytdlp-tmp/` and
+`data/bin/ytdlp-playlist-tmp/` after one day, and download staging directories
+in `cache/updates/` after seven days. It skips linked locations, active
+updates and in-use unpacking files. Unrecognized or locked leftovers may
+remain. It does not clear `ytdlp-cache/`, match memory, settings, credentials,
+playlists, history, or downloaded audio and artwork. On Linux and macOS,
+`ytdlp-tmp/` is still emptied when alternate playback first starts.
 
 Windows remote control keeps a random secret in the current logon session's
 Credential Manager entry `Oxidify/remote-control`, replaced whenever the

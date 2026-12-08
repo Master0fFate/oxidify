@@ -505,7 +505,9 @@ Switching source stops the other engine so both never run at once. The
 default remains Spotify Connect.
 
 Caches (audio, artwork) live under the cache directory and can be deleted at
-any time without signing you out.
+any time without signing you out. On Windows, Oxidify also removes old update
+staging and yt-dlp unpacking leftovers at startup. See
+[Settings & Files](docs/_reference/settings-and-files.md).
 
 ## How it is built
 
