@@ -332,12 +332,14 @@ The opt-in alternate engine is a separate session. It does not announce a
 Connect device, does not use Spirc, and does not run at the same time as
 librespot. It resolves Spotify track metadata to a third-party match. Native
 YouTube and optional Piped searches share one async HTTP client; the existing
-match score ranks their candidates together. By default, **Performance** selects the highest-ranked compatible direct
-HTTP audio from yt-dlp, racing Piped if configured. **Quality** uses exactly
-yt-dlp's [`bestaudio`](https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#format-selection)
-choice and starts only after the whole original recording is downloaded.
-Its URLs are cached separately from Performance. If that choice is not
-supported, Oxidify reports the failure and suggests Performance.
+match score ranks their candidates together. By default, **Performance**
+selects the highest-ranked compatible direct HTTP audio from yt-dlp, racing
+Piped if configured. **Quality** prefers yt-dlp's
+[`bestaudio`](https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#format-selection)
+choice and uses the next highest-ranked compatible direct audio if that
+choice cannot play, for example when it is a surround mix. It starts only
+after the whole original recording is downloaded. Its URLs are cached
+separately from Performance.
 
 The engine requests the original audio by [HTTP range](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
 and decodes mono or stereo AAC-LC/M4A and WebM/Opus, as well as MP3 and WAV

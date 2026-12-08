@@ -668,9 +668,8 @@ impl Resolver {
         }
         if let Some(ytdlp) = self.ytdlp.clone() {
             let id = id.to_string();
-            let mode = self.playback_mode;
             tasks.spawn(async move {
-                let result = tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.streams(&id, mode))
+                let result = tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.streams(&id))
                     .await
                     .map_err(|_| "yt-dlp stream lookup timed out".to_string())
                     .and_then(|result| result.map_err(|error| error.to_string()));
@@ -707,12 +706,7 @@ impl Resolver {
             }
         }
         Err(anyhow!(last_error.unwrap_or_else(|| {
-            if self.playback_mode == AlternatePlaybackMode::Quality {
-                "Quality's best audio needs a format Oxidify cannot decode. Try Performance."
-            } else {
-                "No compatible direct audio available for this recording."
-            }
-            .into()
+            "No compatible direct audio available for this recording.".into()
         })))
     }
 }

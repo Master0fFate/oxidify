@@ -319,9 +319,9 @@ playback mode** in Settings offers:
   audio from yt-dlp, racing Piped if configured. Start local decoding from
   the original stream as soon as the container and initial packets allow.
   A compatible file that cannot stream may wait for its full download.
-- **Quality**: request yt-dlp's exact `bestaudio` and wait for the full
-  download. If that choice uses a transport or codec Oxidify cannot play,
-  the app reports it instead of silently choosing a lower-ranked format.
+- **Quality**: use yt-dlp's `bestaudio` selection when supported, otherwise
+  use its highest-ranked compatible direct audio. Always wait for the full
+  download before playback.
 
 Neither mode remuxes or transcodes audio. Native playback supports YouTube's
 mono or stereo AAC-LC/M4A and WebM/Opus, as well as direct MP3 and WAV.

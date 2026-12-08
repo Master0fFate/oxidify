@@ -431,7 +431,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &query,
                     &palette,
                     "Alternate playback mode",
-                    "Performance starts during download when the format allows; a supported file may need the full download. Quality asks yt-dlp for bestaudio and always waits for the full track. Unsupported formats fail rather than being converted.",
+                    "Performance plays as soon as the format allows, without conversion. Quality downloads the best audio yt-dlp offers that Oxidify can play, and waits for the full track.",
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;

@@ -16,7 +16,7 @@ use super::piped::sanitize_video_id;
 use super::streams::AudioStream;
 use crate::images::youtube_playlist_cover;
 use crate::local_playlists::{LocalPlaylistTrack, MAX_TRACKS};
-use crate::settings::{AlternatePlaybackMode, ProxySetting};
+use crate::settings::ProxySetting;
 use crate::util::valid_youtube_id;
 
 const MAX_STDOUT: usize = 8 * 1024 * 1024;
@@ -151,11 +151,7 @@ impl YtDlp {
         parse_playlist(&stdout, id)
     }
 
-    pub async fn streams(
-        &self,
-        video_id: &str,
-        mode: AlternatePlaybackMode,
-    ) -> Result<Vec<AudioStream>> {
+    pub async fn streams(&self, video_id: &str) -> Result<Vec<AudioStream>> {
         let id = sanitize_video_id(video_id).ok_or_else(|| anyhow!("invalid video id"))?;
         let url = format!("https://www.youtube.com/watch?v={id}");
         let stdout = self
@@ -174,10 +170,7 @@ impl YtDlp {
                 Operation::Stream,
             )
             .await?;
-        match mode {
-            AlternatePlaybackMode::Performance => parse_format_json(&stdout),
-            AlternatePlaybackMode::Quality => parse_selected_format_json(&stdout),
-        }
+        parse_format_json(&stdout)
     }
 
     async fn run(&self, args: &[&str], timeout: Duration, operation: Operation) -> Result<String> {
@@ -827,29 +820,15 @@ impl Dump {
     }
 }
 
-fn parse_selected_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
-    let dump: Dump = serde_json::from_str(stdout.trim()).context("yt-dlp format JSON")?;
-    if dump.audio_channels.is_some_and(|channels| channels > 2) {
-        return Err(anyhow!(
-            "Quality's best audio is multichannel, which Oxidify cannot decode. Try Performance."
-        ));
-    }
-    let (selected, _) = dump.into_streams();
-    let stream = selected.ok_or_else(|| {
-        anyhow!("Quality's best audio is not a direct HTTP download. Try Performance.")
-    })?;
-    Ok(vec![stream])
-}
-
 pub fn parse_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
     let dump: Dump = serde_json::from_str(stdout.trim()).context("yt-dlp format JSON")?;
     let (selected, formats) = dump.into_streams();
-    let mut streams: Vec<AudioStream> = formats.into_iter().filter_map(format_to_stream).collect();
-    if let Some(stream) = selected
-        && !streams.iter().any(|existing| existing.url == stream.url)
-    {
-        streams.insert(0, stream);
-    }
+    let mut streams: Vec<_> = formats
+        .into_iter()
+        .filter_map(format_to_stream)
+        .filter(|stream| selected.as_ref().is_none_or(|best| best.url != stream.url))
+        .collect();
+    streams.extend(selected);
     Ok(streams)
 }
 
