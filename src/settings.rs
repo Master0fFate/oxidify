@@ -90,6 +90,14 @@ impl PlaybackBackend {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum AlternatePlaybackMode {
+    #[default]
+    Performance,
+    Quality,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ProxyMode {
     Off,
     #[default]
@@ -244,6 +252,7 @@ pub struct Settings {
     pub pinned_contexts: Vec<String>,
     /// Local audio engine. Missing from older files; defaults to Spotify Connect.
     pub playback_backend: PlaybackBackend,
+    pub alternate_playback_mode: AlternatePlaybackMode,
     /// User-configured Piped-compatible API base URL. Empty means unused.
     pub piped_api_base: String,
     /// Optional path to a user-installed yt-dlp binary. Empty means PATH, or
@@ -336,6 +345,7 @@ impl Default for Settings {
             discord_presence: false,
             pinned_contexts: Vec::new(),
             playback_backend: PlaybackBackend::Spotify,
+            alternate_playback_mode: AlternatePlaybackMode::default(),
             piped_api_base: String::new(),
             ytdlp_path: String::new(),
             alternate_min_score: default_alternate_min_score(),

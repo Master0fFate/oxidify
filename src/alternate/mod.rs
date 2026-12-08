@@ -40,12 +40,13 @@ pub use session::Session;
 pub use streams::{AudioStream, select_audio_stream};
 pub use ytdlp::YoutubePlaylistImport;
 
-use crate::settings::Settings;
+use crate::settings::{AlternatePlaybackMode, Settings};
 
 const DEFAULT_MIN_SCORE: f32 = 0.55;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlternateConfig {
+    pub playback_mode: AlternatePlaybackMode,
     pub piped_api_base: Option<String>,
     pub ytdlp_path: Option<String>,
     pub min_score: f32,
@@ -58,6 +59,7 @@ pub struct AlternateConfig {
 impl AlternateConfig {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
+            playback_mode: settings.alternate_playback_mode,
             piped_api_base: nonempty(settings.piped_api_base.trim()),
             ytdlp_path: nonempty(settings.ytdlp_path.trim()),
             min_score: if settings.alternate_min_score.is_finite() {

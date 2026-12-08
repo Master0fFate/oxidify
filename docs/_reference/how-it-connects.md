@@ -116,7 +116,7 @@ Bulk approval considers eligible candidates from the current results; it
 doesn't run another search or replace saved choices. While matching a local
 playlist, Oxidify can also look up one automatically selected recording
 with a known artist in the background (the first matched song if eligible,
-otherwise the earliest eligible selection), so its AAC/M4A URL may be ready
+otherwise the earliest eligible selection), so its audio URL may be ready
 for the first play. This lookup uses the configured Piped and/or yt-dlp
 stream providers and the same expiry-limited stream cache as playback; it
 does not download audio. If it is still running when playback begins,
@@ -203,7 +203,7 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   the search keys made from a track's artists, title and length, video ids and
   stream URLs, and never a Spotify token. A local yt-dlp process (the official
   pinned build extracted on this computer, or a strictly newer one you
-  installed) resolves the audio URL, racing Piped when one is set, and
+  installed) resolves the audio URL, racing Piped in Performance if one is set, and
   searches when the others find no sufficiently close match, except when the
   native YouTube search reports a rate limit; Oxidify does not retry that search
   through yt-dlp. Native search skips results without a usable duration, which
@@ -332,17 +332,26 @@ The opt-in alternate engine is a separate session. It does not announce a
 Connect device, does not use Spirc, and does not run at the same time as
 librespot. It resolves Spotify track metadata to a third-party match. Native
 YouTube and optional Piped searches share one async HTTP client; the existing
-match score ranks their candidates together. Playable stream URLs come from
-Piped and/or yt-dlp (AAC M4A, itag 140 first, then MP3). rusty_ytdl is search-only:
-it does not decrypt adaptive media URLs. The engine selects direct HTTP
-AAC/M4A or MP3 rather than segmented media manifests (with WAV as a fallback),
-fetches by HTTP range, and decodes locally. Playback starts when container headers and
-the first packets are in (a few frames for MP3; fast-start M4A once `moov`
-is present). Fast-start M4A (`moov` before `mdat`) can start while the rest
-downloads; `moov` at the end waits until the file is complete. Alternate
-stream selection rejects Opus, WebM, and Ogg/Vorbis. YouTube's useful
-native alternative is WebM/Opus, Opus is not decoded, and enabling Ogg
-adds no useful YouTube startup path. If the UI already has title and artist,
+match score ranks their candidates together. By default, **Performance** selects the highest-ranked compatible direct
+HTTP audio from yt-dlp, racing Piped if configured. **Quality** uses exactly
+yt-dlp's [`bestaudio`](https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#format-selection)
+choice and starts only after the whole original recording is downloaded.
+Its URLs are cached separately from Performance. If that choice is not
+supported, Oxidify reports the failure and suggests Performance.
+
+The engine requests the original audio by [HTTP range](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
+and decodes mono or stereo AAC-LC/M4A and WebM/Opus, as well as MP3 and WAV
+locally. Adaptive audio may
+already be fragmented inside a single M4A file; that is distinct from a
+manifest listing separate segments. Oxidify neither synthesizes fragments
+nor remuxes or transcodes audio, and does not play manifest-only streams.
+See [MP4 fragmentation](https://ffmpeg.org/ffmpeg-formats.html#Fragmentation),
+[Symphonia's AAC decoder](https://docs.rs/symphonia-codec-aac/0.5.5/src/symphonia_codec_aac/aac/mod.rs.html#456-458),
+and the [WebM Opus decoder](https://docs.rs/symphonia-opus/0.1.3/symphonia_opus/).
+Performance starts from headers and initial packets; with a late M4A `moov`
+it can use a compact metadata range, or fall back to the full download if
+that is unavailable. WebM/Opus seeks reopen the stream and decode forward
+from the beginning. rusty_ytdl is search-only. If the UI already has title and artist,
 a track click does not wait on Spotify `/tracks/{id}`. A miss can skip to the
 next track if you enable that setting. Loading a playlist preserves newer
 pause/play intent and each manually queued occurrence, even when its URI

@@ -9,6 +9,7 @@ pub enum Inspect {
     NeedMore,
     Mp3,
     Wav,
+    WebM,
     FastStart,
     MoovAtEnd,
     Invalid,
@@ -21,7 +22,7 @@ pub fn playback_ready(prefix: &[u8], downloaded: usize, complete: bool) -> bool 
         Inspect::NeedMore => complete && downloaded > 0,
         Inspect::Invalid => false,
         Inspect::MoovAtEnd => complete,
-        Inspect::Mp3 | Inspect::Wav | Inspect::FastStart => true,
+        Inspect::Mp3 | Inspect::Wav | Inspect::WebM | Inspect::FastStart => true,
     }
 }
 
@@ -36,18 +37,32 @@ pub fn playback_ready_sparse(prefix: &[u8], tail: &[u8], complete: bool) -> bool
 
 /// Bounded tail that may hold a late `moov`. None when the span is not compact.
 pub fn tail_prefetch(prefix: &[u8], total: u64) -> Option<(u64, u64)> {
-    if inspect(prefix) != Inspect::MoovAtEnd || total <= TAIL_PREFETCH {
+    if inspect(prefix) != Inspect::MoovAtEnd {
         return None;
     }
-    let bound = TAIL_PREFETCH.min(total.saturating_sub(1));
-    if bound == 0 || bound > TAIL_PREFETCH {
-        return None;
+    let start = end_of_first_mdat(prefix)?;
+    (start < total && total - start <= TAIL_PREFETCH).then_some((start, total))
+}
+
+fn end_of_first_mdat(data: &[u8]) -> Option<u64> {
+    let mut offset = 0usize;
+    loop {
+        let header = data.get(offset..offset.checked_add(8)?)?;
+        let size = u32::from_be_bytes(header[..4].try_into().ok()?);
+        let size = match size {
+            0 => return None,
+            1 => {
+                let size = u64::from_be_bytes(data.get(offset + 8..offset + 16)?.try_into().ok()?);
+                (size >= 16).then_some(size)?
+            }
+            size => u64::from((size >= 8).then_some(size)?),
+        };
+        let end = (offset as u64).checked_add(size)?;
+        if &header[4..8] == b"mdat" {
+            return Some(end);
+        }
+        offset = usize::try_from(end).ok()?;
     }
-    let start = total.saturating_sub(bound);
-    if start == 0 {
-        return None;
-    }
-    Some((start, total))
 }
 
 pub fn has_moov_atom(data: &[u8]) -> bool {
@@ -74,10 +89,10 @@ pub fn has_moov_atom(data: &[u8]) -> bool {
                 data[i + 14],
                 data[i + 15],
             ]);
-            if size64 >= 16 {
+            if (16..=(data.len() - i) as u64).contains(&size64) {
                 return true;
             }
-        } else if size >= 8 {
+        } else if (8..=data.len() - i).contains(&(size as usize)) {
             return true;
         }
     }
@@ -87,6 +102,9 @@ pub fn has_moov_atom(data: &[u8]) -> bool {
 pub fn inspect(data: &[u8]) -> Inspect {
     if data.len() < 4 {
         return Inspect::NeedMore;
+    }
+    if data.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Inspect::WebM;
     }
     if data.starts_with(b"RIFF") {
         return inspect_wav(data);
@@ -453,12 +471,14 @@ mod tests {
     #[test]
     fn late_moov_tail_is_compact_and_detectable() {
         let mut prefix = atom(b"ftyp", b"M4A ");
-        prefix.extend_from_slice(&atom(b"mdat", &[0; 64]));
-        assert_eq!(inspect(&prefix), Inspect::MoovAtEnd);
         let total = 4 * 1024 * 1024;
+        let mdat_end = total - 4096;
+        prefix.extend_from_slice(&((mdat_end - prefix.len() as u64) as u32).to_be_bytes());
+        prefix.extend_from_slice(b"mdat");
+        assert_eq!(inspect(&prefix), Inspect::MoovAtEnd);
         let (start, end) = tail_prefetch(&prefix, total).unwrap();
         assert_eq!(end, total);
-        assert_eq!(start, total - TAIL_PREFETCH);
+        assert_eq!(start, mdat_end);
         assert!(tail_prefetch(&prefix, 16).is_none());
 
         let moov = atom(b"moov", &[1; 24]);

@@ -1,6 +1,6 @@
 //! Dedicated decoder thread and a non-blocking PCM source for the audio sink.
 
-use std::io::{Read, Seek};
+use std::io::{ErrorKind, Read, Seek};
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rodio::{Source, source::SeekError};
+use symphonia::core::{
+    codecs::audio::{AudioDecoder, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
+    errors::Error as SymphoniaError,
+    formats::{FormatOptions, FormatReader},
+    io::{MediaSourceStream, ReadOnlySource},
+};
+use symphonia::default::formats::MkvReader;
+use symphonia_opus::OpusDecoder;
 use tokio::sync::Notify;
 
 use super::buffer::{BufferWait, SharedAudio};
@@ -63,7 +71,13 @@ fn normalize_ext(raw: &str) -> Option<String> {
 
 fn ext_from_mime(mime: &str) -> Option<String> {
     let mime = mime.to_ascii_lowercase();
-    if mime.contains("mpeg") || mime.contains("mp3") {
+    if mime
+        .split(';')
+        .next()
+        .is_some_and(|kind| kind.trim() == "audio/webm")
+    {
+        Some("webm".into())
+    } else if mime.contains("mpeg") || mime.contains("mp3") {
         Some("mp3".into())
     } else if mime.contains("mp4") || mime.contains("aac") || mime.contains("m4a") {
         Some("m4a".into())
@@ -482,6 +496,15 @@ fn decode_loop(
     // the first fragment and reads the rest as it arrives. The stream is
     // rebuilt seekable when a seek is asked for, when playback must begin
     // away from zero, or once the file is complete.
+    let late_mp4 = buffer.is_random_access()
+        && buffer
+            .copy_filled(
+                0,
+                buffer.len().min(super::fetch::INITIAL_PREFIX as usize) as u64,
+            )
+            .is_some_and(|prefix| {
+                super::probe::inspect(&prefix) == super::probe::Inspect::MoovAtEnd
+            });
     let mut want_seek = false;
     let mut resume: Option<(u64, u32)> = None;
     'rebuild: loop {
@@ -512,7 +535,8 @@ fn decode_loop(
         let reader = buffer.reader();
         let reader_epoch = reader.epoch();
         let closed = buffer.is_closed();
-        let seekable = closed || (buffer.is_random_access() && (want_seek || start_ms > 0));
+        let seekable =
+            closed || (buffer.is_random_access() && (late_mp4 || want_seek || start_ms > 0));
         let byte_len = buffer.content_length().unwrap_or(buffer.len() as u64);
         let mut decoder = match open_decoder(reader, &hint, seekable, byte_len) {
             Ok(decoder) => decoder,
@@ -548,8 +572,7 @@ fn decode_loop(
                 continue;
             }
         };
-        let channels = decoder.channels().get();
-        let rate = decoder.sample_rate().get();
+        let (channels, rate) = decoder.format();
         // The matched recording is rarely exactly as long as Spotify's;
         // the bar and its seeks follow this length once it is known.
         state.note_duration(decoder.total_duration());
@@ -557,12 +580,10 @@ fn decode_loop(
         let duration_ms = state.duration_ms.load(Ordering::SeqCst);
         let past_end = start_ms > 0 && duration_ms > 0 && start_ms >= duration_ms;
         if start_ms > 0 && !past_end {
-            let seeked = seekable
-                && native_seek_allowed(&hint)
-                && decoder
-                    .try_seek(Duration::from_millis(u64::from(start_ms)))
-                    .is_ok();
-            if !seeked && seekable && native_seek_allowed(&hint) {
+            let native_seek =
+                seekable && matches!(decoder, Decoder::Rodio(_)) && native_seek_allowed(&hint);
+            let seeked = native_seek && decoder.try_seek(start_ms);
+            if !seeked && native_seek {
                 if buffer.read_epoch() != reader_epoch {
                     want_seek = true;
                     continue;
@@ -637,6 +658,14 @@ fn decode_loop(
                 if buffer.read_epoch() != reader_epoch {
                     want_seek = true;
                     continue 'rebuild;
+                }
+                if let Some(error) = decoder.error() {
+                    if buffer.is_cancelled() {
+                        state.cancel();
+                    } else {
+                        state.fail(buffer.error().unwrap_or_else(|| error.to_string()));
+                    }
+                    return;
                 }
                 let resume_ms = start_ms.saturating_add(position_ms(samples, rate, channels));
                 match wait_out_eof(&buffer, &state, &cmd_rx, resume_ms, epoch) {
@@ -812,7 +841,7 @@ fn skip_ms<D: Iterator<Item = f32>>(
     None
 }
 
-fn pump_samples<D: Source>(
+fn pump_samples<D: Iterator<Item = f32>>(
     decoder: &mut D,
     pcm_tx: &SyncSender<PcmChunk>,
     spent_rx: &Receiver<Vec<f32>>,
@@ -912,12 +941,163 @@ fn send_chunk(
     }
 }
 
+enum Decoder<R: Read + Seek> {
+    Rodio(rodio::Decoder<R>),
+    Webm(Box<WebmDecoder>),
+}
+
+impl<R: Read + Seek + Send + Sync + 'static> Decoder<R> {
+    fn format(&self) -> (u16, u32) {
+        match self {
+            Self::Rodio(decoder) => (decoder.channels().get(), decoder.sample_rate().get()),
+            Self::Webm(decoder) => (decoder.channels, decoder.rate),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Self::Rodio(decoder) => decoder.total_duration(),
+            Self::Webm(decoder) => decoder.total_duration(),
+        }
+    }
+
+    fn try_seek(&mut self, ms: u32) -> bool {
+        match self {
+            Self::Rodio(decoder) => decoder
+                .try_seek(Duration::from_millis(u64::from(ms)))
+                .is_ok(),
+            Self::Webm(_) => false,
+        }
+    }
+
+    fn error(&self) -> Option<&SymphoniaError> {
+        match self {
+            Self::Rodio(_) => None,
+            Self::Webm(decoder) => decoder.error.as_ref(),
+        }
+    }
+}
+
+impl<R: Read + Seek + Send + Sync + 'static> Iterator for Decoder<R> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Self::Rodio(decoder) => decoder.next(),
+            Self::Webm(decoder) => decoder.next_sample(),
+        }
+    }
+}
+
+struct WebmDecoder {
+    demuxer: MkvReader<'static>,
+    opus: OpusDecoder,
+    track_id: u32,
+    rate: u32,
+    channels: u16,
+    skip_frames: usize,
+    samples: Vec<f32>,
+    index: usize,
+    error: Option<SymphoniaError>,
+}
+
+impl WebmDecoder {
+    fn open(reader: impl Read + Send + Sync + 'static) -> symphonia::core::errors::Result<Self> {
+        let stream =
+            MediaSourceStream::new(Box::new(ReadOnlySource::new(reader)), Default::default());
+        let demuxer = MkvReader::try_new(stream, FormatOptions::default())?;
+        let (track_id, params) = demuxer
+            .tracks()
+            .iter()
+            .find_map(|track| {
+                let params = track.codec_params.as_ref()?.audio()?;
+                (params.codec == CODEC_ID_OPUS).then_some((track.id, params))
+            })
+            .ok_or(SymphoniaError::Unsupported("WebM has no Opus audio track"))?;
+        let channels = match params.channels.as_ref().map(|channels| channels.count()) {
+            Some(1) => 1,
+            Some(2) => 2,
+            _ => {
+                return Err(SymphoniaError::Unsupported(
+                    "WebM Opus requires mono or stereo",
+                ));
+            }
+        };
+        if params.extra_data.as_deref().and_then(|head| head.get(18)) != Some(&0) {
+            return Err(SymphoniaError::Unsupported(
+                "WebM Opus requires a family-0 OpusHead",
+            ));
+        }
+        let opus = OpusDecoder::try_new(params, &AudioDecoderOptions::default())?;
+        let rate = opus.codec_params().sample_rate.unwrap_or(48_000);
+        let skip_frames = usize::from(opus.pre_skip()) * rate as usize / 48_000;
+        Ok(Self {
+            demuxer,
+            opus,
+            track_id,
+            rate,
+            channels,
+            skip_frames,
+            samples: Vec::new(),
+            index: 0,
+            error: None,
+        })
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        let info = self.demuxer.media_info();
+        let (secs, nanos) = info.time_base?.calc_duration(info.duration?)?.parts();
+        Some(Duration::new(u64::try_from(secs).ok()?, nanos))
+    }
+
+    fn next_sample(&mut self) -> Option<f32> {
+        while self.index >= self.samples.len() {
+            if self.error.is_some() {
+                return None;
+            }
+            let packet = match self.demuxer.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return None,
+                Err(SymphoniaError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+                    return None;
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    return None;
+                }
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            let decoded = match self.opus.decode(&packet) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    self.error = Some(error);
+                    return None;
+                }
+            };
+            let skip = self.skip_frames.min(decoded.frames());
+            self.skip_frames -= skip;
+            decoded.copy_to_vec_interleaved(&mut self.samples);
+            self.index = skip * usize::from(self.channels);
+        }
+        let sample = self.samples[self.index];
+        self.index += 1;
+        Some(sample)
+    }
+}
+
 fn open_decoder<R: Read + Seek + Send + Sync + 'static>(
     reader: R,
     hint: &FormatHint,
     seekable: bool,
     byte_len: u64,
-) -> Result<rodio::Decoder<R>, String> {
+) -> Result<Decoder<R>, String> {
+    if hint.extension.as_deref() == Some("webm") {
+        return WebmDecoder::open(reader)
+            .map(|decoder| Decoder::Webm(Box::new(decoder)))
+            .map_err(|error| error.to_string());
+    }
     let mut builder = rodio::Decoder::builder()
         .with_data(reader)
         .with_seekable(false);
@@ -933,7 +1113,10 @@ fn open_decoder<R: Read + Seek + Send + Sync + 'static>(
             .with_seekable(true)
             .with_coarse_seek(true);
     }
-    builder.build().map_err(|error| error.to_string())
+    builder
+        .build()
+        .map(Decoder::Rodio)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

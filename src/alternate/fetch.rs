@@ -14,6 +14,7 @@ use super::provider::{MediaLookup, ScriptedBody};
 use super::streams::{AudioStream, select_audio_stream};
 
 pub const INITIAL_PREFIX: u64 = 512 * 1024;
+const FIRST_REQUEST: u64 = 64 * 1024;
 const COALESCE_GAP: u64 = 128 * 1024;
 /// Once playback can start, the rest of the file is pulled in windows this
 /// large, forward from the furthest filled byte, so the decoder never waits
@@ -306,7 +307,7 @@ async fn fetch_inner(
         if let Some(message) = ctx.buffer.error() {
             return Err(permanent(message));
         }
-        let first_end = INITIAL_PREFIX.saturating_sub(1);
+        let first_end = FIRST_REQUEST - 1;
         match request_range(
             ctx.http,
             &ctx.url,
@@ -495,7 +496,8 @@ impl FetchCtx<'_> {
             return Err(permanent("Matched audio host refused the request."));
         }
         self.refreshes = self.refreshes.saturating_add(1);
-        match refresh_stream(self.lookup, self.video_id, self.hint).await {
+        let partial_url = (self.buffer.filled_bytes() > 0).then_some(self.url.as_str());
+        match refresh_stream(self.lookup, self.video_id, self.hint, partial_url).await {
             Ok((url, headers)) => {
                 self.url = url;
                 self.headers = headers;
@@ -506,6 +508,19 @@ impl FetchCtx<'_> {
         }
         self.wait_backoff(None).await
     }
+}
+
+fn youtube_representation(url: &str) -> Option<(String, String, String)> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if !url.host_str()?.ends_with(".googlevideo.com") {
+        return None;
+    }
+    let field = |name| {
+        url.query_pairs()
+            .find(|(key, value)| key == name && !value.is_empty())
+            .map(|(_, value)| value.into_owned())
+    };
+    Some((field("id")?, field("itag")?, field("lmt")?))
 }
 
 async fn backoff_wait(
@@ -533,13 +548,25 @@ async fn refresh_stream(
     lookup: Option<&dyn MediaLookup>,
     video_id: Option<&str>,
     hint: Option<&FormatHint>,
+    partial_url: Option<&str>,
 ) -> Result<(String, Vec<(String, String)>), FetchErr> {
     let lookup = lookup.ok_or_else(|| permanent("Matched audio host refused the request."))?;
     let id = video_id.ok_or_else(|| permanent("Matched audio host refused the request."))?;
     let resolved = lookup.refresh_streams(id).await.map_err(transient)?;
-    let stream = select_compatible(&resolved.streams, hint).ok_or_else(|| {
-        permanent("No playable audio stream (need AAC/M4A or MP3; Opus/WebM is not decoded).")
-    })?;
+    let stream = if let Some(previous_url) = partial_url {
+        let original = youtube_representation(previous_url);
+        resolved
+            .streams
+            .iter()
+            .find(|stream| {
+                stream.url == previous_url
+                    || (original.is_some() && youtube_representation(&stream.url) == original)
+            })
+            .ok_or_else(|| permanent("Couldn't verify the refreshed recording. Retry playback."))?
+    } else {
+        select_compatible(&resolved.streams, hint)
+            .ok_or_else(|| permanent("No compatible direct audio available for this recording."))?
+    };
     Ok((stream.url.clone(), stream.http_headers.clone()))
 }
 

@@ -109,6 +109,7 @@ is copied to `settings.json.bad` next to it first. Its main fields are:
 | `web_client_id` | none | Client ID for your Spotify app, saved for future sign-ins |
 | `local_playlists` | empty | Playlist names, tracks, Spotify source IDs, and selected YouTube Music matches saved on this device |
 | `playback_backend` | `spotify` | `spotify` (Connect / librespot) or `alternate` |
+| `alternate_playback_mode` | `performance` | `performance` starts original audio as soon as the format permits; `quality` requests yt-dlp's `bestaudio` and waits for the full download. No effect on Spotify Connect. |
 | `piped_api_base` | empty | Optional Piped-compatible YouTube fallback |
 | `ytdlp_path` | empty | Path to a user-installed yt-dlp for YouTube playlist import and alternate local audio. It replaces a bundled version only if strictly newer. |
 | `alternate_min_score` | `0.55` | Minimum match score; weaker hits are never played |

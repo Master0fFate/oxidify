@@ -5,7 +5,7 @@ use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
 use crate::api::models::pick_image;
 use crate::app::{App, UpdateStatus};
 use crate::model::{Action, Dialog};
-use crate::settings::{self, PlaybackBackend, ProxyMode, ThemeChoice};
+use crate::settings::{self, AlternatePlaybackMode, PlaybackBackend, ProxyMode, ThemeChoice};
 use crate::theme::{self, Icon, Palette};
 
 use super::widgets;
@@ -343,6 +343,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         },
     );
 
+    let local_mode = app.local_mode();
+    let alternate_mode_search =
+        if local_mode || app.settings.playback_backend == PlaybackBackend::Alternate {
+            "alternate playback mode performance quality progressive streaming bestaudio download"
+        } else {
+            ""
+        };
     section(
         ui,
         &palette,
@@ -350,6 +357,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         &[
             "playback",
             "audio source",
+            alternate_mode_search,
             "device name",
             "piped",
             "yt-dlp",
@@ -412,11 +420,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 },
             );
-            let playback_backend = if app.local_mode() {
+            let playback_backend = if local_mode {
                 PlaybackBackend::Alternate
             } else {
                 app.settings.playback_backend
             };
+            if playback_backend == PlaybackBackend::Alternate {
+                search_row(
+                    ui,
+                    &query,
+                    &palette,
+                    "Alternate playback mode",
+                    "Performance starts during download when the format allows; a supported file may need the full download. Quality asks yt-dlp for bestaudio and always waits for the full track. Unsupported formats fail rather than being converted.",
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for (choice, label) in [
+                                (AlternatePlaybackMode::Performance, "Performance"),
+                                (AlternatePlaybackMode::Quality, "Quality"),
+                            ] {
+                                if theme::soft_button(
+                                    ui,
+                                    &palette,
+                                    None,
+                                    label,
+                                    app.settings.alternate_playback_mode == choice,
+                                )
+                                .clicked()
+                                    && app.settings.alternate_playback_mode != choice
+                                {
+                                    app.settings.alternate_playback_mode = choice;
+                                    changed = true;
+                                    playback_dirty = true;
+                                }
+                            }
+                        });
+                    },
+                );
+            }
             let (status, detail, action) = match (&app.local_playback, playback_backend) {
             (crate::backend::LocalPlayback::AlternateReady { source }, _) => (
                 "Ready",

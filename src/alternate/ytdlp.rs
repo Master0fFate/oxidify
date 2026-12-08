@@ -16,7 +16,7 @@ use super::piped::sanitize_video_id;
 use super::streams::AudioStream;
 use crate::images::youtube_playlist_cover;
 use crate::local_playlists::{LocalPlaylistTrack, MAX_TRACKS};
-use crate::settings::ProxySetting;
+use crate::settings::{AlternatePlaybackMode, ProxySetting};
 use crate::util::valid_youtube_id;
 
 const MAX_STDOUT: usize = 8 * 1024 * 1024;
@@ -27,9 +27,7 @@ const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(60);
 const PLAYLIST_HEADER: &str =
     "playlist:%(.{id,_type,title,playlist_count,requested_entries,thumbnail,thumbnails})j";
 const PLAYLIST_ENTRIES: &str = "playlist:%(entries.:.{id,_type,ie_key,title,track,artist,artists,creators,uploader,channel,duration,availability,live_status}|[])j";
-/// Audio YouTube actually publishes that this player can decode.
-/// No HLS, no Opus/WebM, no muxed video. `140` is AAC ~128 kbps.
-const AUDIO_FORMAT: &str = "140/139/bestaudio[ext=m4a]/bestaudio[acodec*=mp4a]/bestaudio[ext=mp3]";
+const AUDIO_FORMAT: &str = "bestaudio";
 
 #[derive(Debug)]
 pub struct YoutubePlaylistImport {
@@ -153,13 +151,13 @@ impl YtDlp {
         parse_playlist(&stdout, id)
     }
 
-    pub async fn streams(&self, video_id: &str) -> Result<Vec<AudioStream>> {
+    pub async fn streams(
+        &self,
+        video_id: &str,
+        mode: AlternatePlaybackMode,
+    ) -> Result<Vec<AudioStream>> {
         let id = sanitize_video_id(video_id).ok_or_else(|| anyhow!("invalid video id"))?;
-        self.streams_for_url(&format!("https://www.youtube.com/watch?v={id}"))
-            .await
-    }
-
-    async fn streams_for_url(&self, url: &str) -> Result<Vec<AudioStream>> {
+        let url = format!("https://www.youtube.com/watch?v={id}");
         let stdout = self
             .run(
                 &[
@@ -170,13 +168,16 @@ impl YtDlp {
                     AUDIO_FORMAT,
                     "--dump-json",
                     "--",
-                    url,
+                    &url,
                 ],
                 STREAM_TIMEOUT,
                 Operation::Stream,
             )
             .await?;
-        parse_format_json(&stdout)
+        match mode {
+            AlternatePlaybackMode::Performance => parse_format_json(&stdout),
+            AlternatePlaybackMode::Quality => parse_selected_format_json(&stdout),
+        }
     }
 
     async fn run(&self, args: &[&str], timeout: Duration, operation: Operation) -> Result<String> {
@@ -744,6 +745,8 @@ struct Dump {
     #[serde(default)]
     audio_ext: Option<String>,
     #[serde(default)]
+    audio_channels: Option<u32>,
+    #[serde(default)]
     http_headers: Option<HashMap<String, String>>,
     #[serde(default)]
     protocol: Option<String>,
@@ -767,6 +770,8 @@ struct Format {
     tbr: Option<f64>,
     #[serde(default)]
     audio_ext: Option<String>,
+    #[serde(default)]
+    audio_channels: Option<u32>,
     #[serde(default)]
     http_headers: Option<HashMap<String, String>>,
     #[serde(default)]
@@ -803,26 +808,44 @@ pub fn parse_search_json(stdout: &str) -> Result<Vec<Candidate>> {
     Ok(out)
 }
 
+impl Dump {
+    fn into_streams(self) -> (Option<AudioStream>, Vec<Format>) {
+        let selected = format_to_stream(Format {
+            url: self.url,
+            ext: self.ext,
+            acodec: self.acodec,
+            vcodec: self.vcodec,
+            abr: self.abr,
+            tbr: self.tbr,
+            audio_ext: self.audio_ext,
+            audio_channels: self.audio_channels,
+            http_headers: self.http_headers,
+            protocol: self.protocol,
+            fragments: self.fragments,
+        });
+        (selected, self.formats)
+    }
+}
+
+fn parse_selected_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
+    let dump: Dump = serde_json::from_str(stdout.trim()).context("yt-dlp format JSON")?;
+    if dump.audio_channels.is_some_and(|channels| channels > 2) {
+        return Err(anyhow!(
+            "Quality's best audio is multichannel, which Oxidify cannot decode. Try Performance."
+        ));
+    }
+    let (selected, _) = dump.into_streams();
+    let stream = selected.ok_or_else(|| {
+        anyhow!("Quality's best audio is not a direct HTTP download. Try Performance.")
+    })?;
+    Ok(vec![stream])
+}
+
 pub fn parse_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
     let dump: Dump = serde_json::from_str(stdout.trim()).context("yt-dlp format JSON")?;
-    let selected = Format {
-        url: dump.url,
-        ext: dump.ext,
-        acodec: dump.acodec,
-        vcodec: dump.vcodec,
-        abr: dump.abr,
-        tbr: dump.tbr,
-        audio_ext: dump.audio_ext,
-        http_headers: dump.http_headers,
-        protocol: dump.protocol,
-        fragments: dump.fragments,
-    };
-    let mut streams: Vec<AudioStream> = dump
-        .formats
-        .into_iter()
-        .filter_map(format_to_stream)
-        .collect();
-    if let Some(stream) = format_to_stream(selected)
+    let (selected, formats) = dump.into_streams();
+    let mut streams: Vec<AudioStream> = formats.into_iter().filter_map(format_to_stream).collect();
+    if let Some(stream) = selected
         && !streams.iter().any(|existing| existing.url == stream.url)
     {
         streams.insert(0, stream);
@@ -832,6 +855,7 @@ pub fn parse_format_json(stdout: &str) -> Result<Vec<AudioStream>> {
 
 fn format_to_stream(format: Format) -> Option<AudioStream> {
     if !format.fragments.is_empty()
+        || format.audio_channels.is_some_and(|channels| channels > 2)
         || format
             .protocol
             .as_deref()
@@ -942,12 +966,8 @@ mod tests {
     }
 
     #[test]
-    fn audio_format_selector_is_aac_or_mp3_only() {
-        assert!(AUDIO_FORMAT.contains("140"));
-        assert!(AUDIO_FORMAT.contains("m4a"));
-        assert!(AUDIO_FORMAT.contains("mp3"));
-        assert!(!AUDIO_FORMAT.contains("webm"));
-        assert!(!AUDIO_FORMAT.contains("bestaudio]"))
+    fn audio_format_selector_requests_highest_ranked_audio_only() {
+        assert_eq!(AUDIO_FORMAT, "bestaudio");
     }
 
     #[test]

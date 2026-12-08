@@ -21,7 +21,6 @@ use super::hydrate::{
 use super::matching::{TrackQuery, rank_candidates};
 use super::provider::{MediaLookup, Resolver};
 use super::session::{Advance, Session};
-use super::streams::select_audio_stream;
 use crate::api::ApiClient;
 use crate::player::{
     EngineEvent, LoadSpec, LocalTrack, Notify, Playback, PlayerCommand, RepeatMode,
@@ -1798,9 +1797,9 @@ async fn resolve_and_stream(
         });
         return;
     }
-    let Some(stream) = select_audio_stream(&resolved.streams) else {
+    let Some(stream) = resolved.selected() else {
         lookup.forget(&query, &video_id);
-        let error = "No playable audio stream (need AAC/M4A or MP3; Opus/WebM is not decoded).";
+        let error = "No compatible direct audio available for this recording.";
         let job = if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str()) {
             Job::TransportFailed {
                 token,
@@ -1835,6 +1834,7 @@ async fn resolve_and_stream(
         }
     };
     let mut ready_sent = false;
+    let wait_for_download = config.playback_mode == crate::settings::AlternatePlaybackMode::Quality;
     let mut on_ready = {
         let buffer = buffer.clone();
         let uri = track.uri.clone();
@@ -1843,7 +1843,7 @@ async fn resolve_and_stream(
         let hint = hint.clone();
         let tx = tx.clone();
         move || {
-            if ready_sent {
+            if ready_sent || (wait_for_download && !buffer.is_closed()) {
                 return;
             }
             ready_sent = true;
@@ -2106,6 +2106,7 @@ mod tests {
 
     fn test_config() -> AlternateConfig {
         AlternateConfig {
+            playback_mode: crate::settings::AlternatePlaybackMode::Performance,
             piped_api_base: Some("https://piped.example".into()),
             ytdlp_path: None,
             min_score: 0.1,

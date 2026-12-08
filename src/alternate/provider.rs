@@ -19,10 +19,10 @@ use super::cookies;
 use super::matching::{Candidate, TrackQuery, rank_candidates};
 use super::native_youtube::NativeYoutube;
 use super::piped::PipedClient;
-use super::streams::{AudioStream, select_audio_stream};
+use super::streams::{AudioStream, is_playable_audio, select_audio_stream};
 use super::ytdlp::{YoutubePlaylistImport, YtDlp};
 use crate::paths::AppDirs;
-use crate::settings::ProxySetting;
+use crate::settings::{AlternatePlaybackMode, ProxySetting};
 
 const NATIVE_SEARCH_TIMEOUT: Duration = Duration::from_secs(9);
 const PIPED_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,6 +72,19 @@ pub struct StreamLookup {
     pub provider: ProviderKind,
 }
 
+impl StreamLookup {
+    pub(super) fn selected(&self) -> Option<&AudioStream> {
+        if self.provider == ProviderKind::YtDlpYoutube {
+            self.streams
+                .iter()
+                .rev()
+                .find(|stream| is_playable_audio(stream))
+        } else {
+            select_audio_stream(&self.streams)
+        }
+    }
+}
+
 pub trait MediaLookup: Send + Sync {
     fn search(
         &self,
@@ -108,6 +121,7 @@ pub struct Resolver {
     native: NativeYoutube,
     piped: Option<PipedClient>,
     ytdlp: Option<YtDlp>,
+    playback_mode: AlternatePlaybackMode,
     search_cache: Arc<Mutex<TimedCache<Vec<Candidate>>>>,
     stream_cache: Arc<Mutex<TimedCache<StreamLookup>>>,
     stream_inflight: StreamInflight,
@@ -234,6 +248,7 @@ impl Resolver {
                 .is_none()
                 .then(|| MatchStore::new(ytdlp_dir.join(MATCH_CACHE_FILE), SAVE_DEBOUNCE)),
         );
+        resolver.playback_mode = config.playback_mode;
         if let Some(previous) = previous {
             resolver.search_cache = Arc::clone(&previous.search_cache);
             resolver.stream_cache = Arc::clone(&previous.stream_cache);
@@ -254,6 +269,7 @@ impl Resolver {
             native,
             piped,
             ytdlp,
+            playback_mode: AlternatePlaybackMode::Performance,
             search_cache: Arc::new(Mutex::new(TimedCache::new(
                 SEARCH_CACHE_TTL,
                 SEARCH_CACHE_CAPACITY,
@@ -311,7 +327,7 @@ impl Resolver {
         self.stream_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
+            .remove(&self.stream_key(id));
         self.schedule_save();
     }
 
@@ -323,8 +339,15 @@ impl Resolver {
         self.stream_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert_with_ttl(id.to_string(), lookup.clone(), ttl);
+            .insert_with_ttl(self.stream_key(id), lookup.clone(), ttl);
         self.schedule_save();
+    }
+
+    fn stream_key(&self, id: &str) -> String {
+        match self.playback_mode {
+            AlternatePlaybackMode::Performance => format!("performance:{id}"),
+            AlternatePlaybackMode::Quality => format!("quality:{id}"),
+        }
     }
 
     /// Writes the caches after a quiet second; one write covers a burst.
@@ -462,7 +485,9 @@ impl Resolver {
         let mut cache = self.stream_cache.lock().unwrap_or_else(|p| p.into_inner());
         for entry in streams {
             if entry.expires_at_ms <= now_ms
-                || entry.id.is_empty()
+                || !entry.id.split_once(':').is_some_and(|(mode, id)| {
+                    matches!(mode, "performance" | "quality") && crate::util::valid_youtube_id(id)
+                })
                 || select_audio_stream(&entry.lookup.streams).is_none()
             {
                 continue;
@@ -560,11 +585,12 @@ impl Resolver {
     }
 
     pub async fn streams(&self, id: &str) -> Result<StreamLookup> {
+        let key = self.stream_key(id);
         if let Some(cached) = self
             .stream_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(id)
+            .get(&key)
         {
             return Ok(cached);
         }
@@ -579,7 +605,7 @@ impl Resolver {
             } else {
                 Some(
                     inflight
-                        .entry(id.to_owned())
+                        .entry(key.clone())
                         .or_insert_with(|| Arc::new(OnceCell::new()))
                         .clone(),
                 )
@@ -601,10 +627,10 @@ impl Resolver {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if inflight
-            .get(id)
+            .get(&key)
             .is_some_and(|active| Arc::ptr_eq(active, &cell))
         {
-            inflight.remove(id);
+            inflight.remove(&key);
         }
         result.map_err(|error| anyhow!(error))
     }
@@ -613,15 +639,13 @@ impl Resolver {
         self.stream_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
+            .remove(&self.stream_key(id));
         self.resolve_streams(id).await
     }
 
     async fn resolve_streams(&self, id: &str) -> Result<StreamLookup> {
         let resolved = self.resolve_youtube(id).await?;
-        if select_audio_stream(&resolved.streams).is_some() {
-            self.remember_streams(id, &resolved);
-        }
+        self.remember_streams(id, &resolved);
         Ok(resolved)
     }
 
@@ -629,7 +653,9 @@ impl Resolver {
         // rusty_ytdl lists AAC itag 140 but leaves the URL empty. Asking it
         // for streams only delays Piped / yt-dlp, which can decrypt the URL.
         let mut tasks: JoinSet<(ProviderKind, Result<Vec<AudioStream>, String>)> = JoinSet::new();
-        if let Some(piped) = self.piped.clone() {
+        if self.playback_mode == AlternatePlaybackMode::Performance
+            && let Some(piped) = self.piped.clone()
+        {
             let id = id.to_string();
             tasks.spawn(async move {
                 let result = tokio::time::timeout(STREAM_TIMEOUT, piped.streams(&id))
@@ -641,8 +667,9 @@ impl Resolver {
         }
         if let Some(ytdlp) = self.ytdlp.clone() {
             let id = id.to_string();
+            let mode = self.playback_mode;
             tasks.spawn(async move {
-                let result = tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.streams(&id))
+                let result = tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.streams(&id, mode))
                     .await
                     .map_err(|_| "yt-dlp stream lookup timed out".to_string())
                     .and_then(|result| result.map_err(|error| error.to_string()));
@@ -650,7 +677,13 @@ impl Resolver {
             });
         }
         if tasks.is_empty() {
-            return Err(anyhow!("no YouTube stream provider answered"));
+            return Err(anyhow!(
+                if self.playback_mode == AlternatePlaybackMode::Quality {
+                    "Quality needs yt-dlp. Set its path in Settings."
+                } else {
+                    "No YouTube stream provider answered."
+                }
+            ));
         }
         let mut last_error = None;
         while let Some(joined) = tasks.join_next().await {
@@ -660,7 +693,7 @@ impl Resolver {
                         tasks.abort_all();
                         return Ok(lookup);
                     }
-                    log::info!("{provider:?} had no AAC/M4A or MP3 URL");
+                    log::info!("{provider:?} had no compatible direct audio URL");
                 }
                 Ok((provider, Err(error))) => {
                     log::warn!("{provider:?} streams failed: {error}");
@@ -673,7 +706,12 @@ impl Resolver {
             }
         }
         Err(anyhow!(last_error.unwrap_or_else(|| {
-            "No playable audio stream (need AAC/M4A or MP3; Opus/WebM is not decoded).".into()
+            if self.playback_mode == AlternatePlaybackMode::Quality {
+                "Quality's best audio needs a format Oxidify cannot decode. Try Performance."
+            } else {
+                "No compatible direct audio available for this recording."
+            }
+            .into()
         })))
     }
 }
@@ -793,10 +831,9 @@ where
         .map_err(|_| anyhow!("provider timed out"))?
 }
 
-fn playable_lookup(streams: Vec<AudioStream>, provider: ProviderKind) -> Option<StreamLookup> {
-    select_audio_stream(&streams)
-        .is_some()
-        .then_some(StreamLookup { streams, provider })
+fn playable_lookup(mut streams: Vec<AudioStream>, provider: ProviderKind) -> Option<StreamLookup> {
+    streams.retain(is_playable_audio);
+    (!streams.is_empty()).then_some(StreamLookup { streams, provider })
 }
 
 fn search_text(query: &TrackQuery) -> String {
@@ -926,9 +963,7 @@ fn url_expiry(url: &str) -> Option<SystemTime> {
 /// own expiry less a margin, or the fixed TTL when the URL names none.
 /// Zero means it is not worth caching.
 fn stream_cache_ttl(lookup: &StreamLookup, now: SystemTime) -> Duration {
-    let Some(expiry) =
-        select_audio_stream(&lookup.streams).and_then(|stream| url_expiry(&stream.url))
-    else {
+    let Some(expiry) = lookup.selected().and_then(|stream| url_expiry(&stream.url)) else {
         return STREAM_CACHE_TTL;
     };
     expiry
@@ -1109,10 +1144,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         assert!(
-            cache.get("soon").is_none(),
+            cache.get(&resolver.stream_key("soon")).is_none(),
             "a URL about to expire is not cached"
         );
-        assert!(cache.get("later").is_some());
+        assert!(cache.get(&resolver.stream_key("later")).is_some());
     }
 
     fn scratch_file(name: &str) -> PathBuf {
@@ -1140,10 +1175,10 @@ mod tests {
             resolver.remember_search("artist song|1000".into(), vec![candidate("dQw4w9WgXcQ")]);
             let mut lookup = expiring_lookup(Duration::from_secs(3_600), now);
             lookup.streams.push(stream(
-                "webm",
-                "audio/webm",
-                "opus",
-                "https://r1.googlevideo.com/videoplayback?itag=251",
+                "m4a",
+                "audio/mp4",
+                "ec-3",
+                "https://r1.googlevideo.com/videoplayback?itag=328",
                 false,
             ));
             resolver.remember_streams("dQw4w9WgXcQ", &lookup);
@@ -1151,7 +1186,11 @@ mod tests {
                 .stream_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert_with_ttl("gone".into(), lookup.clone(), Duration::from_millis(40));
+                .insert_with_ttl(
+                    resolver.stream_key("9bZkp7q19f0"),
+                    lookup.clone(),
+                    Duration::from_millis(40),
+                );
             // Outside a runtime the save is immediate, so "gone" is in the
             // file while still live; it must be dropped on the reload.
             resolver.schedule_save();
@@ -1164,7 +1203,7 @@ mod tests {
         );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
-            !text.contains("itag=251"),
+            !text.contains("itag=328"),
             "an undecodable stream was persisted"
         );
 
@@ -1179,11 +1218,16 @@ mod tests {
             .stream_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let restored = streams.get("dQw4w9WgXcQ").expect("stream lookup restored");
+        let restored = streams
+            .get(&reloaded.stream_key("dQw4w9WgXcQ"))
+            .expect("stream lookup restored");
         assert_eq!(restored.provider, ProviderKind::Piped);
         assert_eq!(restored.streams.len(), 1);
         assert!(restored.streams[0].url.contains("expire="));
-        assert!(streams.get("gone").is_none(), "an expired entry came back");
+        assert!(
+            streams.get(&reloaded.stream_key("9bZkp7q19f0")).is_none(),
+            "an expired entry came back"
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
@@ -1291,14 +1335,14 @@ mod tests {
     }
 
     #[test]
-    fn opus_and_empty_native_urls_fall_through() {
+    fn unsupported_codecs_and_empty_native_urls_fall_through() {
         let unusable = vec![
             stream("m4a", "audio/mp4", "mp4a.40.2", "", false),
             stream(
-                "webm",
-                "audio/webm",
-                "opus",
-                "https://cdn.example/a.webm",
+                "m4a",
+                "audio/mp4",
+                "ac-3",
+                "https://cdn.example/a.m4a",
                 false,
             ),
             stream(

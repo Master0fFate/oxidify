@@ -312,10 +312,21 @@ endpoint in parallel. All results use the same title, artist, duration, and
 mismatch score; the higher-scoring source wins. A match at 90% or above ends
 the race early and cancels slower providers.
 
-Native asynchronous Rust HTTP is used for YouTube **search**. Playable stream
-URLs come from `yt-dlp`, racing Piped if you set one, asking only for AAC
-M4A (itag 140 first) or MP3. rusty_ytdl lists those formats but does not decrypt
-their URLs, so it is not used for playback. Search results are remembered for
+Native asynchronous Rust HTTP is used for YouTube **search**. The **Alternate
+playback mode** in Settings offers:
+
+- **Performance** (default): choose the highest-ranked compatible direct
+  audio from yt-dlp, racing Piped if configured. Start local decoding from
+  the original stream as soon as the container and initial packets allow.
+  A compatible file that cannot stream may wait for its full download.
+- **Quality**: request yt-dlp's exact `bestaudio` and wait for the full
+  download. If that choice uses a transport or codec Oxidify cannot play,
+  the app reports it instead of silently choosing a lower-ranked format.
+
+Neither mode remuxes or transcodes audio. Native playback supports YouTube's
+mono or stereo AAC-LC/M4A and WebM/Opus, as well as direct MP3 and WAV.
+Manifest-only streams are not playable in Oxidify. rusty_ytdl is search-only.
+Search results are remembered for
 seven days (a search with no confident match for 15 minutes, and a match is
 forgotten when its video fails to play) and resolved media URLs until shortly
 before they expire, in a bounded file in the state directory. Matching a
@@ -359,13 +370,15 @@ If a linked or imported YouTube recording fails to play, Oxidify keeps that
 choice. Check the same video in your browser. A generic yt-dlp lookup failure
 does not tell you whether the saved cookies were accepted.
 Podcasts are not supported in that mode. Weak matches are never played.
-Playback starts when audio headers are in, not after a fixed time buffer,
-and the player bar then shows the matched recording's own length, which
+Performance starts when the headers and first packets are in, not after a
+fixed time buffer. The player bar follows the matched recording's own length, which
 is rarely exactly Spotify's, so the position and seeking follow what is
 actually playing.
-An M4A file with its `moov` atom at the end may wait until the download
-finishes. Alternate playback does not select Opus, WebM, or Ogg/Vorbis:
-YouTube's useful native alternative is WebM/Opus, and Opus is not decoded.
+An M4A file with its `moov` atom at the end can start early when a compact
+metadata range arrives ahead of the media. If the server ignores ranges or
+the metadata cannot be fetched separately, it waits for the full download.
+Seeking in WebM/Opus reopens the stream and decodes forward to the target;
+seeks past the downloaded audio may take longer.
 Network stalls and transient HTTP errors retry with bounded backoff and
 resume from the ranges already received; expired media URLs are refreshed.
 A connection that brings no new bytes through several retries in a row
