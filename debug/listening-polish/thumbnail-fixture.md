@@ -233,3 +233,60 @@ first failed strict-certificate attempt and corrected-control results. The
 original scratch tree remains at
 `C:/Users/fate/AppData/Local/Temp/oxidify-polish.K3j0ni/`. Ephemeral test keys
 in the artifact folder are laboratory-only and are not installed as trust roots.
+
+## Follow-up: per-executable firewall boundary failed its negative control
+
+Priya Narang continued the same receipt at workspace base
+`eae8a73cc7fbc1dce692ca6b7043dad493894ffe`, using unique scratch copies of the
+same supplied binaries identified above and a scratch copy of Python. The
+binary hashes of the copies matched the preceding receipt. No builds were run.
+No Oxidify executable was launched: after containment testing failed, neither
+binary was launched. The only active test clients were Python controls and
+their only destinations were local/private listeners.
+
+With elevated PowerShell, temporary outbound Block rules scoped by exact program
+path were created separately for each copy. Their IPv4 remote addresses were
+`0.0.0.0-126.255.255.255` and `128.0.0.0-255.255.255.255`; IPv6 addresses
+were `::-::` and `::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff` (including
+IPv4-mapped addresses, excluding `::1`). All six rules appeared enabled in
+ActiveStore, with direction Outbound, action Block, profile Any, and the
+intended program and address filters. BFE and mpssvc were running; the
+ActiveStore profiles were enabled and allowed local firewall rules. Presence
+in ActiveStore is not itself proof of enforcement.
+
+The same copied Python client successfully connected before and **while** its
+block rules were present. The first listener was bound on Windows and reached
+both via `127.0.0.1` and the machine's own Wi-Fi address `192.168.18.13`;
+the latter may follow a local/loopback path and is not sufficient to diagnose
+non-local enforcement. A second listener was started inside the already
+installed WSL2 Ubuntu instance (initially stopped), reached over its private
+virtual interface at `172.30.39.17` and link-local IPv6 address
+`fe80::215:5dff:fe80:1869%53`. The same client received `ok` from IPv4,
+IPv4-mapped IPv6 (with `IPV6_V6ONLY=0`), and IPv6 link-local before and
+while blocked; an unruled Python executable also received `ok` while the rules
+were present. The first mapped-address attempt, before setting that socket
+option, failed with Windows error 10049 and was rerun correctly. This is a
+failed negative control for these actual paths, not proof of why the rules did
+not block them or of behavior on other interfaces. No external address was
+contacted. An independent process-identity check showed the copied executable
+path, not the original Python path.
+
+Both scripts removed their uniquely named rules in `finally`; post-test
+ActiveStore queries found zero matching rules, and the listener processes were
+stopped. No hosts, trust store, global firewall profile, unrelated rule, or
+credential profile was edited. Starting the pre-existing WSL distribution was a
+lab control only; no optional feature was installed or enabled. The failure
+means this environment did **not** establish a suitable per-app offline
+boundary, so app TLS, scroll, window captures, network/cache reuse, and cold or
+warm trials remain unmeasured. There is no new paired result or gate pass. A
+controlled VM or another independently proven non-loopback egress boundary is
+still needed before sending app traffic; do not treat ActiveStore rule
+presence as that proof.
+
+Raw scripts, rule/filter snapshots, before/during controls, cleanup receipts,
+identity check, and copied executable hashes are under
+`C:/kanban/oxidify-artifacts/listening-polish-priya-20261210/firewall-attempt/`.
+In particular, `firewall-control.json`, `firewall-wsl-control-first.json`,
+`firewall-wsl-control.json`, and `policy-after.json` retain the observations.
+This follow-up does not retroactively validate the prior stationary run's
+routing or establish that its app had a fail-closed boundary.
