@@ -901,6 +901,16 @@ pub enum Action {
         label: String,
     },
     QueueLocalPlaylist(u64),
+    MoveQueueRowNext {
+        revision: u64,
+        index: u32,
+        uri: String,
+    },
+    RemoveQueueRow {
+        revision: u64,
+        index: u32,
+        uri: String,
+    },
     ToggleSaved(String),
     AddToPlaylist {
         playlist_id: String,

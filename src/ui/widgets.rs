@@ -1164,7 +1164,11 @@ fn draw_track_row(
                 .gamma_multiply(if palette.dark { 0.7 } else { 1.0 }),
         );
     }
-    let cols = columns(width, &row);
+    let queue_menu = (!show_subtitle).then_some(queued).flatten();
+    let mut cols = columns(width, &row);
+    if row.compact && queue_menu.is_some() {
+        cols.more = 36.0;
+    }
     let painter = ui.painter().clone();
     let mut x = rect.left() + 8.0;
 
@@ -1407,6 +1411,27 @@ fn draw_track_row(
     x += cols.duration;
 
     let draw_menu = |ui: &mut Ui, app: &mut App| {
+        if let Some((revision, index)) = queue_menu
+            && let Ok(index) = u32::try_from(index)
+        {
+            ui.set_min_width(220.0);
+            ui.set_max_width(300.0);
+            if menu_item(ui, &palette, Some(Icon::ListEnd), "Play next") {
+                app.actions.push(Action::MoveQueueRowNext {
+                    revision,
+                    index,
+                    uri: row.item.uri().to_string(),
+                });
+            }
+            if menu_item(ui, &palette, Some(Icon::Minus), "Remove") {
+                app.actions.push(Action::RemoveQueueRow {
+                    revision,
+                    index,
+                    uri: row.item.uri().to_string(),
+                });
+            }
+            menu_separator(ui, &palette);
+        }
         let current = matches!(row.context, RowContext::AlternateQueue { revision, current: true }
             if app.alternate_queue_revision() == Some(*revision) && app.local.queue_revision == *revision);
         let recording = if current || queued.is_some() {
@@ -1421,7 +1446,9 @@ fn draw_track_row(
     // only on a hovered row, the pointer's trip to the menu could leave
     // the row and close it before anything was clicked.
     let menu_id = ui.scope_id().with(("row-menu", row.index));
-    if cols.more > 0.0 && (hovered || egui::Popup::is_id_open(ui.ctx(), menu_id)) {
+    if cols.more > 0.0
+        && (queue_menu.is_some() || hovered || egui::Popup::is_id_open(ui.ctx(), menu_id))
+    {
         let more_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.more, row_height));
         let mut child = ui.new_child(
             UiBuilder::new()

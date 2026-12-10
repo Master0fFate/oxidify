@@ -1002,6 +1002,54 @@ impl App {
         self.alternate_local().then_some(self.queue_revision)
     }
 
+    fn edit_queue_row(&mut self, revision: u64, index: u32, uri: String, move_next: bool) {
+        let position = index as usize;
+        if revision == 0
+            || self.alternate_queue_revision() != Some(revision)
+            || self.local.queue_revision != revision
+            || !matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
+            || !self
+                .local
+                .queue
+                .get(position)
+                .is_some_and(|track| track.uri == uri)
+            || !self
+                .queue
+                .get()
+                .and_then(|queue| queue.queue.get(position))
+                .is_some_and(|item| item.uri() == uri)
+        {
+            return;
+        }
+        #[cfg(any(test, feature = "demo"))]
+        if crate::demo::local_interaction(self) {
+            if !move_next || position > 0 {
+                let mut state = self.local.clone();
+                let track = state.queue.remove(position);
+                if move_next {
+                    state.queue.insert(0, track);
+                }
+                state.queue_revision = crate::model::next_view_revision();
+                self.handle_local(state);
+            }
+            return;
+        }
+        let command = if move_next {
+            PlayerCommand::MoveQueueRowNext {
+                revision,
+                index,
+                uri,
+            }
+        } else {
+            PlayerCommand::RemoveQueueRow {
+                revision,
+                index,
+                uri,
+            }
+        };
+        self.backend.player(command);
+    }
+
     fn allows_spotify_player_api(&self) -> bool {
         self.is_connected() && self.is_confirmed_premium() && !self.alternate_local()
     }
@@ -7682,6 +7730,20 @@ impl App {
             Action::SetRepeat(mode) => self.set_repeat(mode),
             Action::AddToQueue { uri, label } => self.add_to_queue(uri, label),
             Action::QueueLocalPlaylist(id) => self.queue_local_playlist(id),
+            Action::MoveQueueRowNext {
+                revision,
+                index,
+                uri,
+            } => {
+                self.edit_queue_row(revision, index, uri, true);
+            }
+            Action::RemoveQueueRow {
+                revision,
+                index,
+                uri,
+            } => {
+                self.edit_queue_row(revision, index, uri, false);
+            }
             Action::ToggleSaved(uri) => {
                 let saved = self.saved.get(&uri).copied().unwrap_or(false);
                 self.set_saved(uri, !saved);

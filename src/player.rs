@@ -249,6 +249,16 @@ pub enum PlayerCommand {
         index: Option<u32>,
         uri: String,
     },
+    MoveQueueRowNext {
+        revision: u64,
+        index: u32,
+        uri: String,
+    },
+    RemoveQueueRow {
+        revision: u64,
+        index: u32,
+        uri: String,
+    },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -472,7 +482,9 @@ impl Engine {
             PlayerCommand::AddToQueue(_) | PlayerCommand::AddManyToQueue(_) => {
                 // Queue adds for Spotify Connect go through the Web API.
             }
-            PlayerCommand::PlayQueueRow { .. } => {}
+            PlayerCommand::PlayQueueRow { .. }
+            | PlayerCommand::MoveQueueRowNext { .. }
+            | PlayerCommand::RemoveQueueRow { .. } => {}
             PlayerCommand::Load(spec) => {
                 let playing_track = spec
                     .offset_uri

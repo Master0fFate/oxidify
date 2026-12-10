@@ -39,6 +39,9 @@ pub struct Session {
     resolved_video_id: Option<String>,
     audio_ready: bool,
     manual: HashSet<usize>,
+    removed: HashSet<usize>,
+    context_len: usize,
+    occurrence_epoch: u64,
 }
 
 impl Session {
@@ -61,6 +64,9 @@ impl Session {
             resolved_video_id: None,
             audio_ready: false,
             manual: HashSet::new(),
+            removed: HashSet::new(),
+            context_len: 0,
+            occurrence_epoch: next_view_revision(),
         }
     }
 
@@ -73,6 +79,8 @@ impl Session {
         position_ms: u32,
     ) {
         self.tracks = tracks;
+        self.context_len = self.tracks.len();
+        self.occurrence_epoch = next_view_revision();
         if let Some(shuffle) = shuffle {
             self.shuffle = shuffle;
         }
@@ -80,6 +88,7 @@ impl Session {
         self.clear_source();
         self.audio_ready = false;
         self.manual.clear();
+        self.removed.clear();
         if self.tracks.is_empty() {
             self.order.clear();
             self.index_in_order = 0;
@@ -138,6 +147,25 @@ impl Session {
         }
         manual.sort_unstable();
         let context_len = tracks.len();
+        let mut excluded = HashSet::new();
+        for &index in self.removed.iter().chain(manual.iter()) {
+            if index >= self.context_len {
+                continue;
+            }
+            let old = &self.tracks[index];
+            let ordinal = self.tracks[..index]
+                .iter()
+                .filter(|track| track.uri == old.uri)
+                .count();
+            if let Some((mapped, _)) = tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, track)| track.uri == old.uri)
+                .nth(ordinal)
+            {
+                excluded.insert(mapped);
+            }
+        }
         let mut tracks = tracks;
         tracks.extend(manual.iter().map(|&index| self.tracks[index].clone()));
         let mapped = |index| manual.binary_search(&index).ok().map(|i| context_len + i);
@@ -178,7 +206,10 @@ impl Session {
         };
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
+        self.context_len = context_len;
+        self.occurrence_epoch = next_view_revision();
         self.manual = (context_len..self.tracks.len()).collect();
+        self.removed = excluded;
         if manual_current.is_some() {
             self.rebuild_order(anchor, &queued);
             self.order.retain(|&index| index != current);
@@ -450,6 +481,7 @@ impl Session {
         self.error = None;
         self.audio_ready = false;
         self.manual.clear();
+        self.removed.clear();
     }
 
     pub fn on_ended(&mut self) -> Advance {
@@ -506,6 +538,40 @@ impl Session {
         self.index_in_order = position;
         self.begin_current();
         true
+    }
+
+    pub fn move_queue_row_next(&mut self, revision: u64, index: u32, uri: &str) -> bool {
+        let Some(position) = self.queue_row_position(revision, index, uri) else {
+            return false;
+        };
+        let track = self.order.remove(position);
+        self.order.insert(self.index_in_order + 1, track);
+        self.manual.insert(track);
+        self.queue_revision = next_view_revision();
+        true
+    }
+
+    pub fn remove_queue_row(&mut self, revision: u64, index: u32, uri: &str) -> bool {
+        let Some(position) = self.queue_row_position(revision, index, uri) else {
+            return false;
+        };
+        let track = self.order.remove(position);
+        self.manual.remove(&track);
+        self.removed.insert(track);
+        self.queue_revision = next_view_revision();
+        true
+    }
+
+    fn queue_row_position(&self, revision: u64, index: u32, uri: &str) -> Option<usize> {
+        if revision != self.queue_revision || self.order.is_empty() {
+            return None;
+        }
+        let position = self
+            .index_in_order
+            .checked_add(1)?
+            .checked_add(index as usize)?;
+        let track = self.tracks.get(*self.order.get(position)?)?;
+        (track.uri == uri).then_some(position)
     }
 
     pub fn select_uri(&mut self, uri: &str, forward: bool) -> bool {
@@ -576,6 +642,22 @@ impl Session {
 
     pub fn current_index(&self) -> Option<usize> {
         self.order.get(self.index_in_order).copied()
+    }
+
+    pub fn occurrence_key(&self, track: &LocalTrack) -> Option<(u64, usize)> {
+        self.tracks
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, track))
+            .map(|index| (self.occurrence_epoch, index))
+    }
+
+    pub fn uri_is_ambiguous(&self, uri: &str) -> bool {
+        self.order
+            .iter()
+            .filter(|&&index| self.tracks[index].uri == uri)
+            .take(2)
+            .count()
+            > 1
     }
 
     pub fn playback(&self) -> Playback {
@@ -702,7 +784,9 @@ impl Session {
             .filter(|&index| index != current && index < n)
             .collect();
         let mut rest: Vec<usize> = (0..n)
-            .filter(|index| *index != current && !queued.contains(index))
+            .filter(|index| {
+                *index != current && !queued.contains(index) && !self.removed.contains(index)
+            })
             .collect();
         let mut order = Vec::with_capacity(n);
         if self.shuffle {

@@ -249,6 +249,7 @@ struct Engine {
     prefetch: Option<Prefetched>,
     /// The next track's resolve while it runs, before its `Ready` lands.
     prefetch_inflight: Option<String>,
+    prefetch_key: Option<(u64, usize)>,
     unplayable: HashMap<String, String>,
     outgoing: Option<SharedAudio>,
     miss_skips: u32,
@@ -302,6 +303,7 @@ async fn run(
         overlap_paused: false,
         prefetch: None,
         prefetch_inflight: None,
+        prefetch_key: None,
         unplayable: HashMap::new(),
         outgoing: None,
         miss_skips: 0,
@@ -621,6 +623,28 @@ impl Engine {
                 self.emit();
                 self.sync_prefetch();
             }
+            PlayerCommand::MoveQueueRowNext {
+                revision,
+                index,
+                uri,
+            } => {
+                if self.session.move_queue_row_next(revision, index, &uri) {
+                    self.cancel_overlap();
+                    self.emit();
+                    self.sync_prefetch();
+                }
+            }
+            PlayerCommand::RemoveQueueRow {
+                revision,
+                index,
+                uri,
+            } => {
+                if self.session.remove_queue_row(revision, index, &uri) {
+                    self.cancel_overlap();
+                    self.emit();
+                    self.sync_prefetch();
+                }
+            }
             PlayerCommand::PlayQueueRow {
                 revision,
                 index,
@@ -680,13 +704,26 @@ impl Engine {
                 if !self.current_is_unplayable()
                     && let Some(prefetch) = self.prefetch.take()
                 {
-                    if current.as_deref() == Some(prefetch.uri.as_str()) {
+                    if current.as_deref() == Some(prefetch.uri.as_str())
+                        && self
+                            .session
+                            .current()
+                            .and_then(|track| self.session.occurrence_key(track))
+                            == self.prefetch_key
+                    {
                         self.play_ready(prefetch, false);
                         return;
                     }
                     prefetch.buffer.cancel();
                 }
-                if self.prefetch_inflight.is_some() && self.prefetch_inflight == current {
+                if self.prefetch_inflight.is_some()
+                    && self.prefetch_inflight == current
+                    && self
+                        .session
+                        .current()
+                        .and_then(|track| self.session.occurrence_key(track))
+                        == self.prefetch_key
+                {
                     // The track ended while its successor's resolve was
                     // still running: wait for that one instead of
                     // starting a second.
@@ -694,6 +731,11 @@ impl Engine {
                     self.session.set_loading();
                     self.emit();
                     return;
+                }
+                if let Some(stale) = self.prefetch_inflight.take() {
+                    self.abort_job(&stale);
+                    self.bump_jobs();
+                    self.prefetch_key = None;
                 }
                 if let Some(target) = self.overlap_uri.take() {
                     self.overlap_paused = false;
@@ -809,12 +851,31 @@ impl Engine {
             self.active_hint = pending.outgoing_hint;
             self.active_media = self.outgoing_media.take();
         }
+        if self.overlap_uri.is_none() && self.session.uri_is_ambiguous(&track.uri) {
+            self.bump_jobs();
+            if let Some(prefetch) = self.prefetch.take() {
+                prefetch.buffer.cancel();
+            }
+            self.prefetch_key = None;
+            let advance = if forward {
+                self.session.skip_forward()
+            } else {
+                self.session.previous()
+            };
+            self.follow(advance);
+            return;
+        }
+        let prefetch_matches = self.next_playable().is_some_and(|candidate| {
+            !self.session.uri_is_ambiguous(&candidate.uri)
+                && self.session.occurrence_key(candidate) == self.prefetch_key
+        });
         if let Some(prefetch) = self.prefetch.take() {
-            let reached = prefetch.uri == track.uri
-                || (forward
-                    && self
-                        .playable_ahead()
-                        .is_some_and(|ahead| ahead.uri == prefetch.uri));
+            let reached = prefetch_matches
+                && (prefetch.uri == track.uri
+                    || (forward
+                        && self
+                            .playable_ahead()
+                            .is_some_and(|ahead| ahead.uri == prefetch.uri)));
             if reached {
                 self.keep_prefetch_job(&prefetch.uri);
                 let _ = self.session.select_uri(&prefetch.uri, forward);
@@ -824,6 +885,7 @@ impl Engine {
             prefetch.buffer.cancel();
         }
         if let Some(inflight) = self.prefetch_inflight.clone()
+            && prefetch_matches
             && (inflight == track.uri
                 || (forward
                     && self
@@ -1168,7 +1230,17 @@ impl Engine {
         if self.overlap_uri.as_deref() == Some(uri) {
             return true;
         }
-        self.config.gapless && self.next_playable().is_some_and(|track| track.uri == uri)
+        self.config.gapless
+            && self.next_playable().is_some_and(|track| {
+                track.uri == uri
+                    && !self.session.uri_is_ambiguous(uri)
+                    && self.session.occurrence_key(track) == self.prefetch_key
+                    && (self.prefetch_inflight.as_deref() == Some(uri)
+                        || self
+                            .prefetch
+                            .as_ref()
+                            .is_some_and(|media| media.uri == uri && media.token == token))
+            })
     }
 
     fn play_ready(&mut self, ready: Prefetched, paused: bool) {
@@ -1251,9 +1323,12 @@ impl Engine {
         let Some(next) = self.next_playable().cloned() else {
             return;
         };
-        if self.is_current(&next.uri) {
+        if self.is_current(&next.uri) || self.session.uri_is_ambiguous(&next.uri) {
             return;
         }
+        self.prefetch_key = self
+            .next_playable()
+            .and_then(|track| self.session.occurrence_key(track));
         self.prefetch_inflight = Some(next.uri.clone());
         self.start_resolve_track(next, false);
     }
@@ -1263,23 +1338,34 @@ impl Engine {
     /// A prefetch for a track that no longer comes next is dropped; one is
     /// started when the current track is already going and none is held.
     fn sync_prefetch(&mut self) {
+        if self
+            .overlap_uri
+            .as_deref()
+            .is_some_and(|uri| self.session.uri_is_ambiguous(uri))
+        {
+            self.cancel_overlap();
+        }
         if !self.config.gapless {
             return;
         }
-        let next = self.next_playable().map(|track| track.uri.clone());
-        if self
-            .prefetch
-            .as_ref()
-            .is_some_and(|ready| Some(ready.uri.as_str()) != next.as_deref())
-            && let Some(stale) = self.prefetch.take()
-        {
+        let next = self.next_playable().and_then(|track| {
+            (!self.session.uri_is_ambiguous(&track.uri))
+                .then(|| (track.uri.clone(), self.session.occurrence_key(track)))
+        });
+        let next_uri = next.as_ref().map(|(uri, _)| uri.as_str());
+        let next_key = next.as_ref().and_then(|(_, key)| *key);
+        let stale_ready = self.prefetch.as_ref().is_some_and(|ready| {
+            Some(ready.uri.as_str()) != next_uri || self.prefetch_key != next_key
+        });
+        let stale_inflight = self.prefetch_inflight.as_ref().is_some_and(|inflight| {
+            Some(inflight.as_str()) != next_uri || self.prefetch_key != next_key
+        });
+        if stale_ready && let Some(stale) = self.prefetch.take() {
             stale.buffer.cancel();
+            self.retire_queue_job(&stale.uri);
         }
-        if let Some(inflight) = self.prefetch_inflight.clone()
-            && Some(inflight.as_str()) != next.as_deref()
-        {
-            self.abort_job(&inflight);
-            self.prefetch_inflight = None;
+        if stale_inflight && let Some(inflight) = self.prefetch_inflight.take() {
+            self.retire_queue_job(&inflight);
         }
         if self.pending.is_none()
             && self.active_buffer.is_some()
@@ -1287,6 +1373,25 @@ impl Engine {
         {
             self.maybe_prefetch_next();
         }
+    }
+
+    fn cancel_overlap(&mut self) {
+        if let Some(uri) = self.overlap_uri.take() {
+            self.retire_queue_job(&uri);
+            self.overlap_paused = false;
+        }
+    }
+
+    fn retire_queue_job(&mut self, uri: &str) {
+        self.abort_job(uri);
+        self.note_job_done(uri);
+        if self.adopted.is_none()
+            && let Some(current) = self.session.current()
+            && current.uri != uri
+        {
+            self.adopted = Some((self.play_generation, current.uri.clone()));
+        }
+        self.play_generation = self.play_generation.wrapping_add(1);
     }
 
     fn retain_active(&mut self) {
