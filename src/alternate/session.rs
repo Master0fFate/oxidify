@@ -42,6 +42,7 @@ pub struct Session {
     manual: HashSet<usize>,
     removed: HashSet<usize>,
     context_len: usize,
+    context_anchor: usize,
     occurrence_epoch: u64,
 }
 
@@ -68,6 +69,7 @@ impl Session {
             manual: HashSet::new(),
             removed: HashSet::new(),
             context_len: 0,
+            context_anchor: 0,
             occurrence_epoch: next_view_revision(),
         }
     }
@@ -101,6 +103,7 @@ impl Session {
             return;
         }
         let current = offset.min(self.tracks.len() - 1);
+        self.context_anchor = current;
         self.rebuild_order(current, &[]);
         self.position_ms = position_ms;
         self.position_at = None;
@@ -209,6 +212,11 @@ impl Session {
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
         self.context_len = context_len;
+        self.context_anchor = if manual_current.is_some() {
+            anchor
+        } else {
+            current
+        };
         self.occurrence_epoch = next_view_revision();
         self.manual = (context_len..self.tracks.len()).collect();
         self.removed = excluded;
@@ -404,7 +412,14 @@ impl Session {
         let queued = self.queued();
         self.shuffle = enabled;
         if let Some(current) = current {
-            self.rebuild_order(current, &queued);
+            if self.manual.contains(&current) && !self.shuffle {
+                self.rebuild_order(self.context_anchor, &queued);
+                self.order.retain(|&index| index != current);
+                self.index_in_order += 1;
+                self.order.insert(self.index_in_order, current);
+            } else {
+                self.rebuild_order(current, &queued);
+            }
         }
     }
 
@@ -673,6 +688,19 @@ impl Session {
             .map(|index| (self.occurrence_epoch, index))
     }
 
+    pub fn occurrence_for_uri(&self, uri: &str) -> Option<(u64, usize)> {
+        let mut matches = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&index| self.tracks[index].uri == uri);
+        let index = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some((self.occurrence_epoch, index))
+    }
+
     pub fn uri_is_ambiguous(&self, uri: &str) -> bool {
         self.order
             .iter()
@@ -768,6 +796,12 @@ impl Session {
     }
 
     fn begin_current(&mut self) {
+        if let Some(current) = self.current_index()
+            && current < self.context_len
+            && !self.manual.contains(&current)
+        {
+            self.context_anchor = current;
+        }
         self.queue_revision = next_view_revision();
         self.position_ms = 0;
         self.position_at = None;

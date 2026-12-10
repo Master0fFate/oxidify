@@ -102,11 +102,13 @@ struct PendingPlay {
 
 struct CachedMatch {
     video_id: String,
+    occurrence: (u64, usize),
 }
 
 #[derive(Clone)]
 struct Prefetched {
     uri: String,
+    occurrence: Option<(u64, usize)>,
     token: u64,
     buffer: SharedAudio,
     hint: FormatHint,
@@ -250,7 +252,7 @@ struct Engine {
     /// The next track's resolve while it runs, before its `Ready` lands.
     prefetch_inflight: Option<String>,
     prefetch_key: Option<(u64, usize)>,
-    unplayable: HashMap<String, String>,
+    unplayable: HashMap<String, ((u64, usize), String)>,
     outgoing: Option<SharedAudio>,
     miss_skips: u32,
     seeded_play: bool,
@@ -836,6 +838,7 @@ impl Engine {
         };
         if let Some(track) = &next
             && self.is_current(&track.uri)
+            && !self.session.uri_is_ambiguous(&track.uri)
             && let Some(target) = self.overlap_uri.take()
         {
             self.overlap_paused = false;
@@ -856,9 +859,14 @@ impl Engine {
             self.follow(advance);
             return;
         };
-        if track.selected_direct {
-            if self.overlap_uri.is_some() {
-                return;
+        if track.selected_direct
+            || self.session.uri_is_ambiguous(&track.uri)
+            || self.session.playback() != Playback::Playing
+            || !self.session.can_seek_audio()
+            || self.pending.is_some()
+        {
+            if let Some(target) = self.overlap_uri.clone() {
+                let _ = self.session.select_uri(&target, self.overlap_forward);
             }
             let advance = if forward {
                 self.session.skip_forward()
@@ -881,31 +889,12 @@ impl Engine {
             self.active_hint = pending.outgoing_hint;
             self.active_media = self.outgoing_media.take();
         }
-        if self.overlap_uri.is_none() && self.session.uri_is_ambiguous(&track.uri) {
-            self.bump_jobs();
-            if let Some(prefetch) = self.prefetch.take() {
-                prefetch.buffer.cancel();
-            }
-            self.prefetch_key = None;
-            let advance = if forward {
-                self.session.skip_forward()
-            } else {
-                self.session.previous()
-            };
-            self.follow(advance);
-            return;
-        }
         let prefetch_matches = self.next_playable().is_some_and(|candidate| {
             !self.session.uri_is_ambiguous(&candidate.uri)
                 && self.session.occurrence_key(candidate) == self.prefetch_key
         });
         if let Some(prefetch) = self.prefetch.take() {
-            let reached = prefetch_matches
-                && (prefetch.uri == track.uri
-                    || (forward
-                        && self
-                            .playable_ahead()
-                            .is_some_and(|ahead| ahead.uri == prefetch.uri)));
+            let reached = prefetch_matches && prefetch.uri == track.uri;
             if reached {
                 self.keep_prefetch_job(&prefetch.uri);
                 let _ = self.session.select_uri(&prefetch.uri, forward);
@@ -916,11 +905,7 @@ impl Engine {
         }
         if let Some(inflight) = self.prefetch_inflight.clone()
             && prefetch_matches
-            && (inflight == track.uri
-                || (forward
-                    && self
-                        .playable_ahead()
-                        .is_some_and(|ahead| ahead.uri == inflight)))
+            && inflight == track.uri
         {
             // Its resolve is already running: keep it as the transition
             // instead of aborting it and starting from the search again.
@@ -933,10 +918,10 @@ impl Engine {
         }
         self.bump_jobs();
         self.overlap_forward = forward;
+        self.overlap_uri = Some(track.uri.clone());
         if let Some(message) = self.unplayable_reason(&track).map(str::to_owned) {
             self.overlap_missed(message);
         } else {
-            self.overlap_uri = Some(track.uri.clone());
             self.start_resolve_track(track, false);
         }
     }
@@ -979,10 +964,10 @@ impl Engine {
         let lookup = Arc::clone(&self.lookup);
         let http = self.media_http.clone();
         let config = self.config.clone();
-        let cached = self
-            .matches
-            .get(&track.uri)
-            .map(|entry| entry.video_id.clone());
+        let occurrence = self.session.occurrence_for_uri(&track.uri);
+        let cached = self.matches.get(&track.uri).and_then(|entry| {
+            (Some(entry.occurrence) == occurrence).then(|| entry.video_id.clone())
+        });
         let tx = self.tx.clone();
         let mut cancel_rx = self.cancel_rx.clone();
         let uri = track.uri.clone();
@@ -1028,6 +1013,13 @@ impl Engine {
                 if !self.job_accepts(token, &uri) {
                     return;
                 }
+                if self.overlap_uri.as_deref() == Some(uri.as_str()) {
+                    let _ = self.session.select_uri(&uri, self.overlap_forward);
+                    self.overlap_uri = None;
+                } else if !self.is_current(&uri) {
+                    self.prefetch_inflight = None;
+                    return;
+                }
                 self.cache_match(uri, video_id.clone());
                 let start = self.session.position_now();
                 match self.output.play_bytes(bytes, start) {
@@ -1049,7 +1041,10 @@ impl Engine {
                 }
                 self.matches.remove(&uri);
                 self.note_job_done(&uri);
-                self.unplayable.insert(uri.clone(), error.clone());
+                if let Some(occurrence) = self.session.occurrence_for_uri(&uri) {
+                    self.unplayable
+                        .insert(uri.clone(), (occurrence, error.clone()));
+                }
                 if self.drop_failed_prefetch(&uri, &error) {
                     self.sync_prefetch();
                     return;
@@ -1084,6 +1079,7 @@ impl Engine {
                 if prefetching {
                     self.cache_match(uri.clone(), video_id.clone());
                     self.prefetch = Some(Prefetched {
+                        occurrence: self.session.occurrence_for_uri(&uri),
                         uri,
                         token,
                         buffer,
@@ -1103,6 +1099,7 @@ impl Engine {
                 }
                 self.play_ready(
                     Prefetched {
+                        occurrence: self.session.occurrence_for_uri(&uri),
                         uri,
                         token,
                         buffer,
@@ -1123,10 +1120,8 @@ impl Engine {
                     return;
                 }
                 if self.overlap_uri.as_deref() == Some(uri.as_str()) {
-                    self.bump();
-                    self.output.stop();
-                    self.session.set_nonterminal_error(error);
-                    self.emit();
+                    let _ = self.session.select_uri(&uri, self.overlap_forward);
+                    self.fail_transport(error);
                 } else if self.is_current(&uri) {
                     self.fail_transport(error);
                 }
@@ -1414,6 +1409,9 @@ impl Engine {
         if let Some(uri) = self.overlap_uri.take() {
             self.retire_queue_job(&uri);
             self.overlap_paused = false;
+            if self.session.playback() == Playback::Loading && self.is_current(&uri) {
+                self.start_resolve();
+            }
         }
     }
 
@@ -1482,6 +1480,8 @@ impl Engine {
             .retain(|recent| recent.media.buffer.is_open() || recent.media.buffer.is_closed());
         let index = self.recent_audio.iter().position(|recent| {
             recent.media.uri == track.uri
+                && recent.media.occurrence.is_some()
+                && recent.media.occurrence == self.session.occurrence_for_uri(&track.uri)
                 && recent.media.buffer.is_closed()
                 && track
                     .video_id
@@ -1492,8 +1492,16 @@ impl Engine {
     }
 
     fn cache_match(&mut self, uri: String, video_id: String) {
-        if !video_id.is_empty() {
-            self.matches.insert(uri, CachedMatch { video_id });
+        if !video_id.is_empty()
+            && let Some(occurrence) = self.session.occurrence_for_uri(&uri)
+        {
+            self.matches.insert(
+                uri,
+                CachedMatch {
+                    video_id,
+                    occurrence,
+                },
+            );
         }
     }
 
@@ -1602,10 +1610,15 @@ impl Engine {
     fn unplayable_reason(&self, track: &LocalTrack) -> Option<&str> {
         if track.is_episode {
             Some(PODCASTS_UNSUPPORTED)
-        } else if track.selected_direct {
+        } else if track.selected_direct || self.session.uri_is_ambiguous(&track.uri) {
             None
         } else {
-            self.unplayable.get(&track.uri).map(String::as_str)
+            self.unplayable
+                .get(&track.uri)
+                .and_then(|(occurrence, message)| {
+                    (Some(*occurrence) == self.session.occurrence_for_uri(&track.uri))
+                        .then_some(message.as_str())
+                })
         }
     }
 
@@ -1644,21 +1657,15 @@ impl Engine {
     }
 
     fn overlap_missed(&mut self, message: String) {
-        self.overlap_uri = None;
-        if self.overlap_forward
-            && self.config.skip_on_miss
-            && self.miss_skips < MAX_MISS_SKIPS
-            && let Some(track) = self.playable_ahead().cloned()
-        {
-            self.miss_skips = self.miss_skips.saturating_add(1);
-            self.overlap_uri = Some(track.uri.clone());
-            self.start_resolve_track(track, false);
+        if let Some(uri) = self.overlap_uri.take() {
+            let _ = self.session.select_uri(&uri, self.overlap_forward);
+        }
+        self.overlap_paused = false;
+        if self.overlap_forward {
+            self.fail_or_skip(message);
         } else {
-            self.overlap_paused = false;
-            if self.session.playback() == Playback::Playing {
-                self.output.stop();
-            }
-            self.session.set_nonterminal_error(message);
+            self.output.stop();
+            self.session.set_error(message);
             self.emit();
         }
     }
@@ -1963,20 +1970,17 @@ async fn resolve_and_stream(
     let Some(stream) = resolved.selected() else {
         lookup.forget(&query, &video_id);
         let error = "No compatible direct audio available for this recording.";
-        let job = if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str()) {
-            Job::TransportFailed {
-                token,
-                uri: track.uri.clone(),
-                error: chosen_recording_error(error),
-            }
+        let error = if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str())
+        {
+            chosen_recording_error(error)
         } else {
-            Job::MatchFailed {
-                token,
-                uri: track.uri.clone(),
-                error: error.into(),
-            }
+            error.into()
         };
-        send(job);
+        send(Job::TransportFailed {
+            token,
+            uri: track.uri.clone(),
+            error,
+        });
         return;
     };
     let label = resolved.provider.label();
