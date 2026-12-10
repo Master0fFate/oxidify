@@ -7,7 +7,7 @@
 //! for a while are evicted so a long browsing session does not accumulate
 //! textures without bound.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,6 +17,11 @@ use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
 use sha1::{Digest, Sha1};
 use tokio::sync::watch;
 
+const MAX_ACTIVE_ART: usize = 8;
+const MAX_QUEUED_ART: usize = 128;
+const MAX_SPECULATIVE_ART: usize = 32;
+const MAX_FAILED_ART: usize = 256;
+const ART_TIMEOUT: Duration = Duration::from_secs(45);
 const STALE_AFTER: Duration = Duration::from_secs(150);
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(2 * 60);
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
@@ -107,10 +112,20 @@ enum Entry {
     },
 }
 
+struct ArtJob {
+    url: String,
+    cover_id: Option<u64>,
+    result: PendingArt,
+    finished: watch::Sender<Option<ArtResult>>,
+    speculative: bool,
+}
+
 #[derive(Default)]
 struct ArtState {
     entries: HashMap<String, Entry>,
     thumbnail_disk_ops: HashMap<String, watch::Receiver<()>>,
+    queue: VecDeque<ArtJob>,
+    active: usize,
 }
 
 struct Inner {
@@ -191,6 +206,7 @@ impl ArtLoader {
             for url in urls.iter() {
                 state.entries.remove(url);
             }
+            state.queue.retain(|job| !urls.contains(&job.url));
             self.inner
                 .queue_thumbnail_disk_op(&mut state, Arc::clone(&urls), |loader, urls| {
                     for url in urls {
@@ -205,6 +221,16 @@ impl ArtLoader {
         }
     }
 
+    pub fn prefetch(&self, ctx: &egui::Context, uri: &str) {
+        let mut state = self.inner.state();
+        match state.entries.get(uri) {
+            Some(Entry::Ready { .. } | Entry::Pending { .. }) => return,
+            Some(Entry::Failed { at, .. }) if at.elapsed() <= RETRY_FAILED_AFTER => return,
+            _ => {}
+        }
+        let _ = self.inner.start(&mut state, uri, Some(ctx.clone()), true);
+    }
+
     /// Bytes for `url`, from memory, disk, or the network.
     pub async fn fetch(&self, url: &str) -> Result<Arc<[u8]>, String> {
         let mut pending = {
@@ -214,14 +240,18 @@ impl ArtLoader {
                     *last_used = Instant::now();
                     return Ok(Arc::clone(bytes));
                 }
-                Some(Entry::Pending { result, .. }) => result.clone(),
+                Some(Entry::Pending { result, .. }) => {
+                    let result = result.clone();
+                    self.inner.promote(&mut state, url);
+                    result
+                }
                 Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
                     return Err(error.clone());
                 }
                 _ => self
                     .inner
-                    .start(&mut state, url, None)
-                    .ok_or_else(|| "unsupported artwork URL".to_string())?,
+                    .start(&mut state, url, None, false)
+                    .ok_or_else(|| "artwork request unavailable".to_string())?,
             }
         };
         let result = pending
@@ -412,68 +442,164 @@ impl Inner {
         }
     }
 
+    fn promote(&self, state: &mut ArtState, url: &str) {
+        if let Some(index) = state
+            .queue
+            .iter()
+            .position(|job| job.url == url && job.speculative)
+        {
+            if let Some(mut job) = state.queue.remove(index) {
+                job.speculative = false;
+                let position = state
+                    .queue
+                    .iter()
+                    .position(|queued| queued.speculative)
+                    .unwrap_or(state.queue.len());
+                state.queue.insert(position, job);
+            }
+        }
+    }
+
     fn start(
         self: &Arc<Self>,
         state: &mut ArtState,
         url: &str,
         repaint: Option<egui::Context>,
+        speculative: bool,
     ) -> Option<PendingArt> {
         let cover_id = playlist_cover_id(url);
         if !(cover_id.is_some() || url.starts_with("https://") || url.starts_with("http://")) {
             return None;
         }
+        if state.queue.len() >= MAX_QUEUED_ART {
+            if speculative {
+                return None;
+            }
+            if let Some(index) = state.queue.iter().rposition(|job| job.speculative) {
+                if let Some(dropped) = state.queue.remove(index) {
+                    state.entries.remove(&dropped.url);
+                }
+            } else {
+                return None;
+            }
+        }
+        if speculative
+            && state.queue.iter().filter(|job| job.speculative).count() >= MAX_SPECULATIVE_ART
+        {
+            return None;
+        }
         let (finished, pending) = watch::channel(None);
-        let url = url.to_owned();
-        let prior_disk_op = state.thumbnail_disk_ops.get(&url).cloned();
         state.entries.insert(
-            url.clone(),
+            url.to_owned(),
             Entry::Pending {
                 result: pending.clone(),
                 repaint,
             },
         );
-        let request = pending.clone();
-        let loader = Arc::clone(self);
-        self.runtime.spawn(async move {
-            let (result, cache_write) = if let Some(id) = cover_id {
-                let path = loader.playlist_cover_path(id);
-                let result = tokio::task::spawn_blocking(move || {
-                    if !path.symlink_metadata().ok()?.is_file() {
-                        return None;
-                    }
-                    read_cached_art(&path)
-                })
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| bytes.ok_or_else(|| "could not read playlist cover".to_string()));
-                (result, None)
-            } else {
-                if let Some(mut prior_disk_op) = prior_disk_op {
-                    let _ = prior_disk_op.changed().await;
-                }
-                let version = is_youtube_thumbnail(&url).then_some(YOUTUBE_CROP_CACHE);
-                let path = loader.cache_path(&url, version);
-                let cached = tokio::task::spawn_blocking({
-                    let path = path.clone();
-                    move || read_cached_art(&path)
-                })
-                .await
-                .ok()
-                .flatten();
-                match cached {
-                    Some(bytes) => (Ok(bytes), None),
-                    None => (loader.download(&url).await, Some(path)),
-                }
-            };
-            let repaint = loader.finish(&url, &request, &result, cache_write);
-            if let Some(Some(ctx)) = &repaint {
-                ctx.request_repaint();
-            }
-            if repaint.is_some() || !is_youtube_thumbnail(&url) {
-                finished.send_replace(Some(result));
-            }
-        });
+        let job = ArtJob {
+            url: url.to_owned(),
+            cover_id,
+            result: pending.clone(),
+            finished,
+            speculative,
+        };
+        if speculative {
+            state.queue.push_back(job);
+        } else {
+            let position = state
+                .queue
+                .iter()
+                .position(|queued| queued.speculative)
+                .unwrap_or(state.queue.len());
+            state.queue.insert(position, job);
+        }
+        self.pump(state);
         Some(pending)
+    }
+
+    fn pump(self: &Arc<Self>, state: &mut ArtState) {
+        while state.active < MAX_ACTIVE_ART {
+            let Some(job) = state.queue.pop_front() else {
+                break;
+            };
+            let current = matches!(state.entries.get(&job.url),
+                Some(Entry::Pending { result, .. }) if result.same_channel(&job.result));
+            if !current {
+                continue;
+            }
+            state.active += 1;
+            let prior_disk_op = state.thumbnail_disk_ops.get(&job.url).cloned();
+            let loader = Arc::clone(self);
+            self.runtime.spawn(async move {
+                let worker_loader = Arc::clone(&loader);
+                let worker_url = job.url.clone();
+                let mut worker = tokio::spawn(async move {
+                    worker_loader
+                        .read_art(&worker_url, job.cover_id, prior_disk_op)
+                        .await
+                });
+                let (result, cache_write) =
+                    match tokio::time::timeout(ART_TIMEOUT, &mut worker).await {
+                        Ok(Ok(value)) => value,
+                        Ok(Err(error)) => (Err(error.to_string()), None),
+                        Err(_) => {
+                            worker.abort();
+                            (Err("artwork request timed out".to_string()), None)
+                        }
+                    };
+                let repaint = loader.finish(&job.url, &job.result, &result, cache_write);
+                if let Some(Some(ctx)) = &repaint {
+                    ctx.request_repaint();
+                }
+                let delivered = if repaint.is_some() {
+                    result
+                } else {
+                    Err("artwork request was cancelled".to_string())
+                };
+                job.finished.send_replace(Some(delivered));
+                let mut state = loader.state();
+                state.active -= 1;
+                loader.pump(&mut state);
+            });
+        }
+    }
+
+    async fn read_art(
+        &self,
+        url: &str,
+        cover_id: Option<u64>,
+        prior_disk_op: Option<watch::Receiver<()>>,
+    ) -> (ArtResult, Option<PathBuf>) {
+        if let Some(id) = cover_id {
+            let path = self.playlist_cover_path(id);
+            let result = tokio::task::spawn_blocking(move || {
+                if !path.symlink_metadata().ok()?.is_file() {
+                    return None;
+                }
+                read_cached_art(&path)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| bytes.ok_or_else(|| "could not read playlist cover".to_string()));
+            (result, None)
+        } else {
+            if let Some(mut prior_disk_op) = prior_disk_op {
+                let _ = prior_disk_op.changed().await;
+            }
+            let version = is_youtube_thumbnail(url).then_some(YOUTUBE_CROP_CACHE);
+            let path = self.cache_path(url, version);
+            let cached = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || read_cached_art(&path)
+            })
+            .await
+            .ok()
+            .flatten();
+            match cached {
+                Some(bytes) => (Ok(bytes), None),
+                None => (self.download(url).await, Some(path)),
+            }
+        }
     }
 
     fn finish(
@@ -506,6 +632,23 @@ impl Inner {
                 at: Instant::now(),
             },
         };
+        if result.is_err() {
+            let mut failed: Vec<_> = state
+                .entries
+                .iter()
+                .filter_map(|(url, entry)| match entry {
+                    Entry::Failed { at, .. } => Some((url.clone(), *at)),
+                    _ => None,
+                })
+                .collect();
+            if failed.len() > MAX_FAILED_ART {
+                let excess = failed.len() - MAX_FAILED_ART;
+                failed.sort_unstable_by_key(|(_, at)| *at);
+                for (url, _) in failed.into_iter().take(excess) {
+                    state.entries.remove(&url);
+                }
+            }
+        }
         if let (Some(path), Ok(bytes)) = (cache_write, result) {
             let bytes = Arc::clone(bytes);
             if is_youtube_thumbnail(url) {
@@ -671,26 +814,41 @@ impl BytesLoader for ArtLoader {
                 if repaint.as_ref() != Some(ctx) {
                     *repaint = Some(ctx.clone());
                 }
+                self.inner.promote(&mut state, uri);
                 Ok(BytesPoll::Pending { size: None })
             }
             Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
                 Err(LoadError::Loading(error.clone()))
             }
             _ => {
-                self.inner
-                    .start(&mut state, uri, Some(ctx.clone()))
-                    .ok_or(LoadError::NotSupported)?;
+                if !(playlist_cover_id(uri).is_some()
+                    || uri.starts_with("https://")
+                    || uri.starts_with("http://"))
+                {
+                    return Err(LoadError::NotSupported);
+                }
+                if self
+                    .inner
+                    .start(&mut state, uri, Some(ctx.clone()), false)
+                    .is_none()
+                {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
                 Ok(BytesPoll::Pending { size: None })
             }
         }
     }
 
     fn forget(&self, uri: &str) {
-        self.inner.state().entries.remove(uri);
+        let mut state = self.inner.state();
+        state.entries.remove(uri);
+        state.queue.retain(|job| job.url != uri);
     }
 
     fn forget_all(&self) {
-        self.inner.state().entries.clear();
+        let mut state = self.inner.state();
+        state.entries.clear();
+        state.queue.clear();
     }
 
     fn byte_size(&self) -> usize {
