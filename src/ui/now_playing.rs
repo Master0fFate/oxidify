@@ -11,8 +11,7 @@ use crate::theme::{self, Icon};
 
 use super::widgets::{self, TrackRow};
 
-/// How much of the panel's top the playing cover's colour washes.
-const TINT_HEIGHT: f32 = 280.0;
+const TINT_HEIGHT: f32 = 440.0;
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
@@ -25,12 +24,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let response = panel.show(ui, |ui| {
         let card = super::panel_card(ui, &palette);
         if let Some(tint) = app.now_playing_tint() {
-            let header = Rect::from_min_size(card.min, vec2(card.width(), TINT_HEIGHT));
+            let height = card.height().min(TINT_HEIGHT).max(0.0);
+            let header = Rect::from_min_size(card.min, vec2(card.width(), height));
             widgets::paint_rounded_gradient(
                 ui,
                 header,
                 f32::from(theme::PANEL_RADIUS),
-                super::blend(palette.panel, tint, 0.55),
+                readable_tint(&palette, tint),
                 palette.panel,
             );
         }
@@ -50,6 +50,41 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         app.settings.now_playing_width = width;
         app.actions.push(Action::SettingsChanged);
     }
+}
+
+fn readable_tint(palette: &theme::Palette, tint: egui::Color32) -> egui::Color32 {
+    let foregrounds = [palette.text, palette.secondary, palette.accent];
+    let mut low = 0.0;
+    let mut high = 0.65;
+    for _ in 0..10 {
+        let amount = (low + high) / 2.0;
+        let background = super::blend(palette.panel, tint, amount);
+        if foregrounds.iter().all(|&foreground| {
+            contrast(foreground, background) >= contrast(foreground, palette.panel).min(4.5)
+        }) {
+            low = amount;
+        } else {
+            high = amount;
+        }
+    }
+    super::blend(palette.panel, tint, low)
+}
+
+fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+    fn luminance(color: egui::Color32) -> f32 {
+        let channel = |value: u8| {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+    let a = luminance(a);
+    let b = luminance(b);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn header(app: &mut App, ui: &mut egui::Ui) {
@@ -277,12 +312,13 @@ fn about_the_artist(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 /// What plays after this, with a way into the whole queue.
 fn next_in_queue(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
+    let queue_revision = app.alternate_queue_revision();
     let next = match &app.queue {
         Loadable::Loaded(queue) => queue
             .queue
             .iter()
             .enumerate()
-            .find(|(_, item)| item.uri() != now.uri)
+            .find(|(_, item)| queue_revision.is_some() || item.uri() != now.uri)
             .map(|(index, item)| (index, item.clone())),
         _ => None,
     };
@@ -313,12 +349,18 @@ fn next_in_queue(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                 });
             });
             ui.add_space(4.0);
-            let context = RowContext::Uris(vec![next.uri().to_string()]);
+            let context = match queue_revision {
+                Some(revision) => RowContext::AlternateQueue {
+                    revision,
+                    current: false,
+                },
+                None => RowContext::Uris(vec![next.uri().to_string()]),
+            };
             widgets::queue_preview_row(
                 ui,
                 app,
                 TrackRow {
-                    index: 0,
+                    index: if queue_revision.is_some() { index } else { 0 },
                     number: None,
                     item: &next,
                     context: &context,
