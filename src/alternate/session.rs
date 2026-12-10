@@ -149,9 +149,13 @@ impl Session {
             .find(|index| !self.manual.contains(index))
             .map(|&index| self.tracks[index].uri.clone());
         let queued = self.queued();
-        let history = self.order[..self.index_in_order].to_vec();
+        let history: Vec<usize> = self.order[..self.index_in_order]
+            .iter()
+            .copied()
+            .filter(|index| self.manual.contains(index))
+            .collect();
         let mut manual = queued.clone();
-        manual.extend(history.iter().filter(|index| self.manual.contains(index)));
+        manual.extend(&history);
         if let Some(index) = current_index.filter(|index| self.manual.contains(index)) {
             manual.push(index);
         }
@@ -171,10 +175,18 @@ impl Session {
                     return None;
                 }
                 let ordinal = ordinals.entry(&track.uri).or_default();
-                let mapped = new_occurrences
-                    .get(track.uri.as_str())
-                    .and_then(|indices| indices.get(*ordinal))
-                    .copied();
+                let mapped = if indexed
+                    && self.context_len == 1
+                    && index == 0
+                    && tracks.get(offset).is_some_and(|item| item.uri == track.uri)
+                {
+                    Some(offset)
+                } else {
+                    new_occurrences
+                        .get(track.uri.as_str())
+                        .and_then(|indices| indices.get(*ordinal))
+                        .copied()
+                };
                 *ordinal += 1;
                 mapped
             })
@@ -186,8 +198,6 @@ impl Session {
             .chain(manual.iter())
             .filter_map(|&index| map_context(index))
             .collect();
-        let context_history: Vec<Option<usize>> =
-            history.iter().map(|&index| map_context(index)).collect();
         let mut tracks = tracks;
         tracks.extend(manual.iter().map(|&index| self.tracks[index].clone()));
         let mapped = |index| manual.binary_search(&index).ok().map(|i| context_len + i);
@@ -227,12 +237,7 @@ impl Session {
                 .unwrap_or_else(|| offset.min(context_len - 1))
         };
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
-        let history: Vec<usize> = history
-            .into_iter()
-            .zip(context_history)
-            .filter_map(|(index, context)| mapped(index).or(context))
-            .filter(|&index| index != current && !excluded.contains(&index))
-            .collect();
+        let history: Vec<usize> = history.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
         self.context_len = context_len;
         self.appended_context.clear();
@@ -253,6 +258,9 @@ impl Session {
                 self.order[self.index_in_order..=self.index_in_order + queued.len()].rotate_left(1);
             }
             self.order.insert(self.index_in_order, current);
+            if self.removed.contains(&anchor) {
+                self.order.retain(|&index| index != anchor);
+            }
         } else {
             self.rebuild_order(current, &queued);
         }
