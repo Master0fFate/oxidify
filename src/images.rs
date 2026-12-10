@@ -20,6 +20,8 @@ use tokio::sync::watch;
 const MAX_ACTIVE_ART: usize = 8;
 const MAX_QUEUED_ART: usize = 128;
 const MAX_SPECULATIVE_ART: usize = 32;
+const MAX_ACTIVE_SPECULATIVE_ART: usize = 2;
+const QUEUED_ART_STALE_AFTER: Duration = Duration::from_secs(30);
 const MAX_FAILED_ART: usize = 256;
 const ART_TIMEOUT: Duration = Duration::from_secs(45);
 const STALE_AFTER: Duration = Duration::from_secs(150);
@@ -101,6 +103,7 @@ enum Entry {
     Pending {
         result: PendingArt,
         repaint: Option<egui::Context>,
+        requested: Instant,
     },
     Ready {
         bytes: Arc<[u8]>,
@@ -126,6 +129,7 @@ struct ArtState {
     thumbnail_disk_ops: HashMap<String, watch::Receiver<()>>,
     queue: VecDeque<ArtJob>,
     active: usize,
+    active_speculative: usize,
 }
 
 struct Inner {
@@ -223,8 +227,12 @@ impl ArtLoader {
 
     pub fn prefetch(&self, ctx: &egui::Context, uri: &str) {
         let mut state = self.inner.state();
-        match state.entries.get(uri) {
-            Some(Entry::Ready { .. } | Entry::Pending { .. }) => return,
+        match state.entries.get_mut(uri) {
+            Some(Entry::Ready { .. }) => return,
+            Some(Entry::Pending { requested, .. }) => {
+                *requested = Instant::now();
+                return;
+            }
             Some(Entry::Failed { at, .. }) if at.elapsed() <= RETRY_FAILED_AFTER => return,
             _ => {}
         }
@@ -447,15 +455,37 @@ impl Inner {
             .queue
             .iter()
             .position(|job| job.url == url && job.speculative)
+            && let Some(mut job) = state.queue.remove(index)
         {
-            if let Some(mut job) = state.queue.remove(index) {
-                job.speculative = false;
-                let position = state
-                    .queue
-                    .iter()
-                    .position(|queued| queued.speculative)
-                    .unwrap_or(state.queue.len());
-                state.queue.insert(position, job);
+            job.speculative = false;
+            let position = state
+                .queue
+                .iter()
+                .position(|queued| queued.speculative)
+                .unwrap_or(state.queue.len());
+            state.queue.insert(position, job);
+        }
+    }
+
+    fn expire_queued(&self, state: &mut ArtState) {
+        let mut index = 0;
+        while index < state.queue.len() {
+            let job = &state.queue[index];
+            let expired = matches!(state.entries.get(&job.url),
+                Some(Entry::Pending { result, requested, .. })
+                    if result.same_channel(&job.result) && requested.elapsed() > QUEUED_ART_STALE_AFTER);
+            if expired {
+                let Some(job) = state.queue.remove(index) else {
+                    break;
+                };
+                if let Some(Entry::Pending {
+                    repaint: Some(ctx), ..
+                }) = state.entries.remove(&job.url)
+                {
+                    ctx.request_repaint();
+                }
+            } else {
+                index += 1;
             }
         }
     }
@@ -471,14 +501,14 @@ impl Inner {
         if !(cover_id.is_some() || url.starts_with("https://") || url.starts_with("http://")) {
             return None;
         }
+        self.expire_queued(state);
         if state.queue.len() >= MAX_QUEUED_ART {
             if speculative {
                 return None;
             }
             if let Some(index) = state.queue.iter().rposition(|job| job.speculative) {
-                if let Some(dropped) = state.queue.remove(index) {
-                    state.entries.remove(&dropped.url);
-                }
+                let dropped = state.queue.remove(index)?;
+                state.entries.remove(&dropped.url);
             } else {
                 return None;
             }
@@ -494,6 +524,7 @@ impl Inner {
             Entry::Pending {
                 result: pending.clone(),
                 repaint,
+                requested: Instant::now(),
             },
         );
         let job = ArtJob {
@@ -518,7 +549,14 @@ impl Inner {
     }
 
     fn pump(self: &Arc<Self>, state: &mut ArtState) {
+        self.expire_queued(state);
         while state.active < MAX_ACTIVE_ART {
+            let Some(front) = state.queue.front() else {
+                break;
+            };
+            if front.speculative && state.active_speculative >= MAX_ACTIVE_SPECULATIVE_ART {
+                break;
+            }
             let Some(job) = state.queue.pop_front() else {
                 break;
             };
@@ -528,6 +566,9 @@ impl Inner {
                 continue;
             }
             state.active += 1;
+            if job.speculative {
+                state.active_speculative += 1;
+            }
             let prior_disk_op = state.thumbnail_disk_ops.get(&job.url).cloned();
             let loader = Arc::clone(self);
             self.runtime.spawn(async move {
@@ -559,6 +600,9 @@ impl Inner {
                 job.finished.send_replace(Some(delivered));
                 let mut state = loader.state();
                 state.active -= 1;
+                if job.speculative {
+                    state.active_speculative -= 1;
+                }
                 loader.pump(&mut state);
             });
         }
@@ -590,7 +634,17 @@ impl Inner {
             let path = self.cache_path(url, version);
             let cached = tokio::task::spawn_blocking({
                 let path = path.clone();
-                move || read_cached_art(&path)
+                move || {
+                    let bytes = read_cached_art(&path);
+                    if bytes
+                        .as_deref()
+                        .is_none_or(|bytes| !valid_cached_jpeg(bytes, version.is_some()))
+                    {
+                        let _ = std::fs::remove_file(&path);
+                        return None;
+                    }
+                    bytes
+                }
             })
             .await
             .ok()
@@ -614,6 +668,7 @@ impl Inner {
         let Entry::Pending {
             result: current,
             repaint,
+            ..
         } = entry
         else {
             return None;
@@ -784,6 +839,25 @@ fn read_cached_art(path: &Path) -> Option<Arc<[u8]>> {
     (!bytes.is_empty() && bytes.len() <= MAX_ART_BYTES).then(|| Arc::from(bytes))
 }
 
+fn valid_cached_jpeg(bytes: &[u8], thumbnail: bool) -> bool {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return !thumbnail;
+    }
+    if !bytes[bytes.len().saturating_sub(2048)..]
+        .windows(2)
+        .any(|marker| marker == [0xff, 0xd9])
+    {
+        return false;
+    }
+    image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .is_ok_and(|(width, height)| {
+            width > 0
+                && height > 0
+                && (!thumbnail || (width == height && width <= MAX_YOUTUBE_THUMBNAIL_SIDE))
+        })
+}
+
 fn cache_art(path: &Path, bytes: &[u8]) {
     let temporary = path.with_extension(format!("{}.part", rand::random::<u64>()));
     if std::fs::write(&temporary, bytes)
@@ -810,15 +884,19 @@ impl BytesLoader for ArtLoader {
                     mime: None,
                 })
             }
-            Some(Entry::Pending { repaint, .. }) => {
+            Some(Entry::Pending {
+                repaint, requested, ..
+            }) => {
+                *requested = Instant::now();
                 if repaint.as_ref() != Some(ctx) {
                     *repaint = Some(ctx.clone());
                 }
                 self.inner.promote(&mut state, uri);
                 Ok(BytesPoll::Pending { size: None })
             }
-            Some(Entry::Failed { error, at }) if at.elapsed() <= RETRY_FAILED_AFTER => {
-                Err(LoadError::Loading(error.clone()))
+            Some(Entry::Failed { at, .. }) if at.elapsed() <= RETRY_FAILED_AFTER => {
+                ctx.request_repaint_after(RETRY_FAILED_AFTER.saturating_sub(at.elapsed()));
+                Ok(BytesPoll::Pending { size: None })
             }
             _ => {
                 if !(playlist_cover_id(uri).is_some()

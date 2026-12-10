@@ -701,7 +701,7 @@ pub enum Event {
     },
     Accent {
         url: String,
-        color: [u8; 3],
+        color: Option<[u8; 3]>,
     },
     Error(String),
     LocalPlaylistRecordingChecked {
@@ -3689,16 +3689,15 @@ impl Worker {
         let events = self.events.clone();
         let waker = self.waker.clone();
         tokio::spawn(async move {
-            if let Ok(bytes) = art.fetch(&url).await {
-                let color = tokio::task::spawn_blocking(move || accent_color(&bytes))
+            let color = match art.fetch(&url).await {
+                Ok(bytes) => tokio::task::spawn_blocking(move || accent_color(&bytes))
                     .await
                     .ok()
-                    .flatten();
-                if let Some(color) = color {
-                    let _ = events.send(Event::Accent { url, color });
-                    waker.wake();
-                }
-            }
+                    .flatten(),
+                Err(_) => None,
+            };
+            let _ = events.send(Event::Accent { url, color });
+            waker.wake();
         });
     }
 

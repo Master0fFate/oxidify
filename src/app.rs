@@ -319,6 +319,7 @@ pub struct App {
     saved_previous: HashMap<String, Option<bool>>,
     pub accents: HashMap<String, Color32>,
     accent_pending: HashSet<String>,
+    accent_retry_after: HashMap<String, Instant>,
 
     pub dialog: Option<Dialog>,
     pub jump: JumpState,
@@ -641,6 +642,7 @@ impl App {
             saved_previous: HashMap::new(),
             accents: HashMap::new(),
             accent_pending: HashSet::new(),
+            accent_retry_after: HashMap::new(),
             dialog: None,
             jump: JumpState::default(),
             plays: Vec::new(),
@@ -1514,6 +1516,11 @@ impl App {
         if let Some(color) = self.accents.get(url) {
             return Some(*color);
         }
+        self.accent_retry_after
+            .retain(|_, until| *until > Instant::now());
+        if self.accent_retry_after.contains_key(url) {
+            return None;
+        }
         if self.accent_pending.insert(url.to_string()) {
             self.backend.send(Command::Accent {
                 url: url.to_string(),
@@ -1627,7 +1634,7 @@ impl App {
             if self.backend.session_epoch() != epoch {
                 break;
             }
-            if self.offline {
+            if self.offline && !matches!(&event, Event::Accent { .. }) {
                 continue;
             }
             match event {
@@ -1699,8 +1706,24 @@ impl App {
                 } => self.adopt_top_songs_cache(&account_id, generation, tracks),
                 Event::Accent { url, color } => {
                     self.accent_pending.remove(&url);
-                    let tint = self.palette.tint_from_art(color);
-                    self.accents.insert(url, tint);
+                    if let Some(color) = color {
+                        self.accent_retry_after.remove(&url);
+                        let tint = self.palette.tint_from_art(color);
+                        self.accents.insert(url, tint);
+                    } else {
+                        if self.accent_retry_after.len() >= 256
+                            && let Some(oldest) = self
+                                .accent_retry_after
+                                .iter()
+                                .min_by_key(|(_, until)| *until)
+                                .map(|(url, _)| url.clone())
+                        {
+                            self.accent_retry_after.remove(&oldest);
+                        }
+                        let delay = Duration::from_secs(120);
+                        self.accent_retry_after.insert(url, Instant::now() + delay);
+                        ctx.request_repaint_after(delay);
+                    }
                 }
                 Event::Error(message) => self.toast_error(message),
                 Event::Lyrics { id, uri, result } => {
@@ -4045,6 +4068,7 @@ impl App {
             self.applied_accent = Some(accent);
             self.accents.clear();
             self.accent_pending.clear();
+            self.accent_retry_after.clear();
         }
     }
 
