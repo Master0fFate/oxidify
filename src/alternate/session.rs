@@ -42,6 +42,7 @@ pub struct Session {
     manual: HashSet<usize>,
     removed: HashSet<usize>,
     context_len: usize,
+    appended_context: HashSet<usize>,
     context_anchor: usize,
     occurrence_epoch: u64,
 }
@@ -69,6 +70,7 @@ impl Session {
             manual: HashSet::new(),
             removed: HashSet::new(),
             context_len: 0,
+            appended_context: HashSet::new(),
             context_anchor: 0,
             occurrence_epoch: next_view_revision(),
         }
@@ -84,6 +86,7 @@ impl Session {
     ) {
         self.tracks = tracks;
         self.context_len = self.tracks.len();
+        self.appended_context.clear();
         self.occurrence_epoch = next_view_revision();
         if let Some(shuffle) = shuffle {
             self.shuffle = shuffle;
@@ -154,13 +157,17 @@ impl Session {
         let context_len = tracks.len();
         let mut excluded = HashSet::new();
         for &index in self.removed.iter().chain(manual.iter()) {
-            if index >= self.context_len {
+            if index >= self.context_len && !self.appended_context.contains(&index) {
                 continue;
             }
             let old = &self.tracks[index];
             let ordinal = self.tracks[..index]
                 .iter()
-                .filter(|track| track.uri == old.uri)
+                .enumerate()
+                .filter(|(i, track)| {
+                    (*i < self.context_len || self.appended_context.contains(i))
+                        && track.uri == old.uri
+                })
                 .count();
             if let Some((mapped, _)) = tracks
                 .iter()
@@ -212,6 +219,7 @@ impl Session {
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
         self.tracks = tracks;
         self.context_len = context_len;
+        self.appended_context.clear();
         self.context_anchor = if manual_current.is_some() {
             anchor
         } else {
@@ -253,6 +261,7 @@ impl Session {
                 continue;
             }
             self.order.push(self.tracks.len());
+            self.appended_context.insert(self.tracks.len());
             self.tracks.push(track);
         }
         let added = self.tracks.len() - before;
@@ -410,6 +419,11 @@ impl Session {
         }
         let current = self.current_index();
         let queued = self.queued();
+        let history: Vec<usize> = self.order[..self.index_in_order]
+            .iter()
+            .copied()
+            .filter(|index| self.manual.contains(index))
+            .collect();
         self.shuffle = enabled;
         if let Some(current) = current {
             if self.manual.contains(&current) && !self.shuffle {
@@ -431,6 +445,18 @@ impl Session {
             } else {
                 self.rebuild_order(current, &queued);
             }
+            let history_set: HashSet<usize> = history.iter().copied().collect();
+            self.order.retain(|index| !history_set.contains(index));
+            self.index_in_order = self
+                .order
+                .iter()
+                .position(|&index| index == current)
+                .unwrap();
+            self.order.splice(
+                self.index_in_order..self.index_in_order,
+                history.iter().copied(),
+            );
+            self.index_in_order += history.len();
         }
     }
 
@@ -517,6 +543,7 @@ impl Session {
         self.audio_ready = false;
         self.manual.clear();
         self.removed.clear();
+        self.appended_context.clear();
     }
 
     pub fn on_ended(&mut self) -> Advance {
@@ -808,7 +835,7 @@ impl Session {
 
     fn begin_current(&mut self) {
         if let Some(current) = self.current_index()
-            && current < self.context_len
+            && (current < self.context_len || self.appended_context.contains(&current))
             && !self.manual.contains(&current)
         {
             self.context_anchor = current;
