@@ -135,13 +135,18 @@ viewport, presentation, readiness, or upstream comparison results.
 
 Priya Narang (fictional graphics performance test engineer) records one
 stationary synthetic-thumbnail run per build, not a protocol performance
-trial. The Windows x64 debug demo binaries were supplied for baseline
-`a36ff60a5b3fb34950a8dc902fe6da25210e7004` and exact candidate
-`1b0fd6b25cc498d92c5dcb9917ba701e5eace644`. Their respective executable
-SHA-256 values were
+trial. The prior receipt reported Windows x64 debug demo binaries for baseline
+`a36ff60a5b3fb34950a8dc902fe6da25210e7004` and candidate
+`1b0fd6b25cc498d92c5dcb9917ba701e5eace644`, with respective executable
+SHA-256 values
 `f9a7fb3c2c953376fb37a094d50e08da2fcc4f04b52074ffbd3d72254afb7bf1` and
 `c682c2b50aa7d683569f71d86d3d4e92d9b20ce2cf82f384d4a9c2da9e4bcad8`.
-The fixture playlist SHA-256 was
+This is the original smoke's reported provenance, not independently established
+provenance for the currently retained unversioned captures and logs. A later
+verified build script copied the `b099f96` candidate to `candidate-demo.exe`,
+and those artifacts postdate that copy. Their exact candidate attribution is
+unconfirmed; the later copy alone does not prove which candidate produced them.
+The reported fixture playlist SHA-256 was
 `e656890aeecab3bb0bce900f4be84ab746c4c5135eee6fc7dd981394b433ac19`.
 
 A throwaway local Python harness generated an ephemeral CA and a leaf for
@@ -152,23 +157,25 @@ variables, including `HTTPS_PROXY`, pointed to that proxy; it accepted only
 trust-store edits were used. The proxy had no upstream forwarding, but this
 alone does not prove the app had no other route. The stub served the generated
 JPEGs with an intentional 150 ms delay. The scratch harness and raw
-request-event JSON were local, throwaway artifacts, not a
-checked-in reproducible harness or a durable evidence archive. A future run
+request-event JSON were local, throwaway artifacts, not a checked-in
+reproducible harness or a durable evidence archive. A future run
 must independently establish and verify the same fail-closed routing and TLS
 validation; this receipt is not a general isolation certification.
 
-Both launches used `--demo-local --demo-local-profile <fixture-profile>
---demo-page imported-playlist:990001 --demo-shot <png> --demo-shot-delay 1600`
-with isolated per-process temporary app directories. The harness reused the
-synthetic profile; unlike the protocol's recommended fresh profile copies, it
-did not establish independent profile state. Both processes exited 0. Each
-PNG was 1240 × 800 and showed six matching fixture JPEG IDs, one partly
-clipped; their identical SHA-256 was
+The reported launches used `--demo-local --demo-local-profile <fixture-profile>`,
+`--demo-page imported-playlist:990001`, `--demo-shot <png>`, and
+`--demo-shot-delay 1600`, with isolated per-process temporary app directories.
+The harness reused the synthetic profile; unlike the protocol's recommended
+fresh profile copies, it did not establish independent profile state. Both processes reportedly
+exited 0. The retained unversioned PNGs were 1240 × 800 and showed six matching
+fixture JPEG IDs, one partly clipped; their identical SHA-256 was
 `4f5b775188aebd3a017b4d8c0e0dc758de14d3f3b8f790e2481cc9c03e73cd14`.
-Independent screenshot and event review found six distinct GETs for baseline
-versus eight for candidate, with peak in-flight counts of six versus eight and
-no repeated GETs. Two of the candidate's eight IDs were never visible in this
-center capture; this does not establish their behavior outside it. The
+Review of those retained screenshots and event logs found six distinct GETs
+for the baseline-labeled capture versus eight for the candidate-labeled
+capture, with peak in-flight counts of six versus eight and no repeated GETs.
+The exact candidate behind those captures and counts is unconfirmed as noted
+above. Two of the candidate-labeled capture's eight IDs were never visible in
+its center capture; this does not establish their behavior outside it. The
 duplicate-row stress section was not exercised. The deliberately controlled
 150 ms server delay is not a presentation or first-visible latency metric.
 
@@ -198,8 +205,7 @@ not the manifest's `e656890aeecab3bb0bce900f4be84ab746c4c5135eee6fc7dd981394b433
 Independent verification found matching manifests and 120/120 matching JPEG
 hashes in each tree. Regeneration with the same Pillow 12.0.0 produced the
 original playlist hash. A new local HTTP smoke returned two 200 responses with
-matching bodies/hashes and passed delay checks, plus a 503 and a 404. Another
-28 checks covered three successes, all 20 failure IDs, and five rejected routes.
+matching bodies/hashes and passed delay checks, plus a 503 and a 404.
 This is **fixture delivery, not app latency**; server timings were not
 presented-frame or decode measurements.
 
@@ -211,18 +217,18 @@ an untrusted CA and a wrong hostname failed verification with errors 20 and
 harness's certificate with error 85 because the leaf lacked an Authority Key
 Identifier; a new strict-compatible ephemeral certificate allowed the positive
 control and both negative controls to run. This says nothing by itself about
-either binary's TLS behavior or the original receipt's Rust TLS validation. The controls did
-not run an app, establish app destination coverage, or prove that a direct
-connection or proxy fallback was blocked. Historical source at both revisions
-contains a fallback HTTP client if proxy-client construction fails; the
+either binary's TLS behavior or the original receipt's Rust TLS validation.
+The controls did not run an app, establish app destination coverage, or prove
+that a direct connection or proxy fallback was blocked. Historical source at
+both revisions contains a fallback HTTP client if proxy-client construction fails; the
 presence of that fallback does not prove it was exercised. A proxy environment
 variable and a deny-by-default proxy are not an OS-level egress boundary.
 
 No suitably verified process-wide offline boundary was available in this
 attempt. To avoid possible live traffic, neither demo binary was launched and
-no desktop/window capture was made. Consequently there is **no valid before/
-after pair**, per-binary certificate or denied-proxy test, starvation or cache
-reuse measurement, scroll, warm-texture or verified warm-disk trial, or
+no desktop/window capture was made. Consequently there is **no valid
+before/after pair**, per-binary certificate or denied-proxy test, starvation or
+cache reuse measurement, scroll, warm-texture or verified warm-disk trial, or
 acceptance-gate pass. Upstream remains not runnable. No profile, hosts file,
 machine trust store or production code was changed. To continue, first provide
 a verified disposable boundary denying all non-loopback egress, independently
@@ -266,10 +272,12 @@ with the socket option. An independent process-identity check confirmed the
 copied executable path for that control.
 
 A separate Windows own-host listener test used the original, unruled Python
-in both phases; its `unrestricted-after` observation was still before rule
-removal. That own-host path may be local/loopback and cannot diagnose non-local
-enforcement. The WSL results are a failed negative control for those paths, not
-proof of why the rules did not block them or of behavior on other interfaces.
+before rule creation, the copied Python while the rules were present, and the
+original Python again for `unrestricted-after`, still before rule removal. Both
+127.0.0.1 and the own-host address returned `ok` in all three phases. That
+own-host path may be local/loopback and cannot diagnose non-local enforcement.
+The WSL results are a failed negative control for those paths, not proof of why
+the rules did not block them or of behavior on other interfaces.
 No external address was contacted.
 
 Both scripts removed their uniquely named rules in `finally`; independent

@@ -1,6 +1,6 @@
 # Local-playlist thumbnail run sheet
 
-Status: **fixture runnable; one stationary native app smoke per build; protocol
+Status: **fixture runnable; stationary native app smoke reported; protocol
 comparison not run**. The fixture, HTTP smoke and bounded app receipt are in
 [`thumbnail-fixture.md`](thumbnail-fixture.md); neither smoke is an app
 performance benchmark. A throwaway per-process loopback TLS proxy supplied the
@@ -25,9 +25,11 @@ commit. Build both with the same Rust toolchain and `demo` feature after the
 project vendor/build prerequisites are satisfied. Record full commit IDs,
 toolchain, build command, executable hashes and build output; verify any
 supplied binary's provenance, build options and behavior before use. The
-stationary receipt identifies the exact candidate and hashes used for that
-limited run; it does not establish a release-build comparison. Native
-upstream v0.4.1 (`80eeda1f15c36b89aff089f733b30c46d5a43419`) and upstream
+stationary receipt reports candidate and executable hashes for that limited
+run, but the retained unversioned captures and logs cannot independently
+confirm its exact candidate attribution. It does not establish a release-build
+comparison. Native upstream v0.4.1 (`80eeda1f15c36b89aff089f733b30c46d5a43419`)
+and upstream
 main (`62004c8849cf848d731b4202a05223dd3770c794`) are reference identities,
 not measured results. If a native upstream binary and equivalent fixture path
 cannot be run, report `upstream: not runnable`; do not substitute a different
