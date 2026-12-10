@@ -175,3 +175,61 @@ upstream performance, or confirmed first-visible latency. It has no presented
 frame timestamps, viewport-entry record, admission instrumentation, paired
 trials, or acceptance-gate result. The protocol's missing signals and gates
 remain unchanged.
+
+## Bounded follow-up: fixture and routing controls, no comparison
+
+Priya Narang (the existing fictional graphics-performance persona) made a
+bounded follow-up attempt against baseline
+`a36ff60a5b3fb34950a8dc902fe6da25210e7004` and candidate
+`b099f969ccfcab93a920cb4ac1a0914ab2966b8b`. Supplied Windows debug demo binary
+SHA-256 values were respectively
+`f9a7fb3c2c953376fb37a094d50e08da2fcc4f04b52074ffbd3d72254afb7bf1`
+and `ccffa57b92b30c4cb160e530dc1a0ac24b1ac1c05c7ef185a76b5bba8e6b43b1`.
+The supplied baseline script and earlier receipt identify its build; the
+candidate's `verified-gates.sh` and `verified.out` identify the candidate
+commit and successful demo build. These are supplied receipts, not an
+independent reproducible rebuild. No build was run here.
+
+The prior synthetic profile had been rewritten: its current playlist hash was
+`c9546434eda8ac7cbec271244801deb8e7ceab32e32f3acf0fea7281d3d7b3bb`,
+not the manifest's `e656890aeecab3bb0bce900f4be84ab746c4c5135eee6fc7dd981394b433ac19`.
+All 120 prior JPEGs matched their manifest. Regeneration with the same Pillow
+12.0.0 produced an identical manifest and the original playlist hash. A new
+local HTTP fixture smoke passed duplicate body/hash and delay checks, plus
+503 and unknown-route checks; this is **fixture delivery, not app latency**.
+The server clock timings were not presented-frame or decode measurements.
+
+Independent local-only **Python client** controls exercised a loopback proxy
+with no upstream forwarding: an unexpected CONNECT destination returned 403;
+the allowed hostname and test CA delivered the expected JPEG; an untrusted CA
+and a wrong hostname each failed certificate verification. Python 3.14's
+strict verifier rejected the prior scratch harness's certificate even on its
+positive control because the leaf lacked an Authority Key Identifier; a new
+strict-compatible ephemeral certificate allowed the positive control and both
+negative controls to run. This says nothing by itself about either binary's
+TLS behavior or the original receipt's Rust TLS validation. The controls did
+not run an app, establish app destination coverage, or prove that a direct
+connection or proxy fallback was blocked. Historical source at both revisions
+contains a fallback HTTP client if proxy-client construction fails; the
+presence of that fallback does not prove it was exercised. A proxy environment
+variable and a deny-by-default proxy are not an OS-level egress boundary.
+
+No suitably verified process-wide offline boundary was available in this
+attempt. To avoid possible live traffic, neither demo binary was launched and
+no desktop/window capture was made. Consequently there is **no valid before/
+after pair**, per-binary certificate or denied-proxy test, starvation or cache
+reuse measurement, scroll, warm-texture or verified warm-disk trial, or
+acceptance-gate pass. Upstream remains not runnable. No profile, hosts file,
+machine trust store or production code was changed. To continue, first provide
+a verified disposable boundary denying all non-loopback egress, independently
+check both apps' TLS and denied-proxy behavior, then run controlled viewport and
+cache conditions under the protocol; missing signals must remain unmeasured.
+
+Preserved local artifacts are at
+`C:/kanban/oxidify-artifacts/listening-polish-priya-20261210/`: the regenerated
+fixture and manifest, fixture smoke events, copied supplied scripts and
+receipts, hashes, original rewritten synthetic playlist, proxy control source,
+first failed strict-certificate attempt and corrected-control results. The
+original scratch tree remains at
+`C:/Users/fate/AppData/Local/Temp/oxidify-polish.K3j0ni/`. Ephemeral test keys
+in the artifact folder are laboratory-only and are not installed as trust roots.
