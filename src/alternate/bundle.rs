@@ -164,9 +164,10 @@ pub fn extract_bundle(dest_dir: &Path, payload: &BundlePayload<'_>) -> Result<Pa
         unique_suffix()
     ));
     write_atomic_bytes(&tmp, payload.bytes)?;
-    let written =
-        fs::read(&tmp).map_err(|error| format!("unable to re-read yt-dlp temp: {error}"))?;
-    let written_hash = sha256_hex(&written);
+    let written_hash = sha256_file(&tmp).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        format!("unable to re-read yt-dlp temp: {error}")
+    })?;
     if written_hash != expected {
         let _ = fs::remove_file(&tmp);
         return Err("yt-dlp temp file failed hash verification".into());
@@ -456,9 +457,7 @@ fn file_matches(path: &Path, sha256: &str, length: u64) -> bool {
     if meta.len() != length {
         return false;
     }
-    fs::read(path)
-        .ok()
-        .is_some_and(|bytes| sha256_hex(&bytes) == sha256)
+    sha256_file(path).is_ok_and(|hash| hash == sha256)
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -576,6 +575,24 @@ fn unique_suffix() -> String {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     crate::util::hex_lower(&Sha256::digest(bytes))
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(crate::util::hex_lower(&hasher.finalize()))
 }
 
 #[cfg(test)]

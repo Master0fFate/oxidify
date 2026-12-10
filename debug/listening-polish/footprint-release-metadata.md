@@ -37,7 +37,7 @@ matching `third_party/yt-dlp/manifest`. This is not a local download receipt.
 
 ## Candidate and verification plan
 
-In `src/alternate/bundle.rs`, a fresh extraction currently hashes the
+At the original receipt baseline, `src/alternate/bundle.rs` hashes the
 in-memory payload, writes a temporary file, re-reads it, and hashes that file
 against the same pin. That is two full SHA-256 passes plus a file re-read;
 operation count alone does not establish a meaningful latency bottleneck.
@@ -70,3 +70,36 @@ payload, process-cache, memory, CPU or audio measurement was obtained in
 this edit-only session. No installer was run, binary downloaded, build or
 test executed, or user profile accessed. Windows 10 x64 build 19044 and Inno
 Setup 7 are the requested test environment, not independently verified here.
+
+## Follow-up: bounded-buffer file verification
+
+A separate local follow-up retained both SHA-256 passes and changed only the
+file verification pass to read in 128 KiB chunks rather than allocate the entire
+file. This applies to the staged temp and existing-file checks; the pinned
+in-memory digest, sidecar checks, sync attempt, replacement and locked-file
+fallback remain. An error reading the temp now also removes it best-effort.
+No digest check is skipped. This is a bounded transient allocation improvement,
+not a demonstrated startup or installed-footprint improvement.
+
+The official x64 payload already present in the parent worktree was independently
+read locally: 23,634,477 bytes, SHA-256
+`ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5`,
+matching the manifest. On Windows 10 IoT Enterprise LTSC 19044 x64, PowerShell
+7.6.10 and .NET 10.0.15, a disposable no-profile script compared one
+`ReadAllBytes` plus SHA-256 pass with one `FileStream` plus incremental SHA-256
+pass using a 131,072-byte buffer. Every result matched that digest. After two
+warm-up pairs, 12 measured pairs alternated order; GC was requested before each
+run, and file-cache state was uncontrolled, not cold. Wall-clock medians were
+20.80 ms (range 20.19–21.43) and 16.66 ms (range 16.39–21.04), respectively.
+Current-thread managed allocations were 23,647,608–23,648,128 bytes versus
+374,664–374,904 bytes, including PowerShell and .NET overhead. Both methods
+read and hash the same full file; neither measurement includes extraction,
+sync or the embedded-payload hash.
+
+These are .NET microbenchmark results, not Rust or app timings; different
+hash implementations, caching, antivirus and machine load can change the
+result. They do not measure process working set or private bytes. No application
+or installer was launched, no Cargo build or test was run for this follow-up,
+and no runtime/offline behavior was exercised. The private Node packaging is
+unchanged. A coordinated release build and isolated end-to-end verification
+remain necessary before claiming runtime or deployment improvements.
