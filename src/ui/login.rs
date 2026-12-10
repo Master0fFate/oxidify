@@ -101,40 +101,33 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
         theme::brand_logo(ui, logo.center(), 42.0);
         ui.add_space(6.0);
         theme::text(ui, "Oxidify", theme::bold(25.0), theme::BRAND_WORDMARK);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let back = if app.initial_web_import_visible() {
-                let working = connecting
-                    || matches!(app.auth, AuthStatus::WaitingForBrowser { .. })
-                    || matches!(
-                        app.spotify_web,
-                        WebSession::WaitingForSignIn | WebSession::Connecting
-                    );
-                ui.add_enabled_ui(!working, |ui| {
-                    secondary_button(ui, "Continue without Spotify")
-                })
-                .inner
-            } else if app.show_onboarding {
-                secondary_button(ui, "Back to Settings")
-            } else {
-                secondary_button(ui, "Back to Your Library")
-            };
-            if back.clicked() {
-                app.actions.push(Action::OpenLocalLibrary);
-            }
-        });
     });
+    let back = if app.initial_web_import_visible() {
+        let working = connecting
+            || matches!(app.auth, AuthStatus::WaitingForBrowser { .. })
+            || matches!(
+                app.spotify_web,
+                WebSession::WaitingForSignIn | WebSession::Connecting
+            );
+        ui.add_enabled_ui(!working, |ui| {
+            secondary_button(ui, "Continue without Spotify")
+        })
+        .inner
+    } else if app.show_onboarding {
+        secondary_button(ui, "Back to Settings")
+    } else {
+        secondary_button(ui, "Back to Your Library")
+    };
+    if back.clicked() {
+        app.actions.push(Action::OpenLocalLibrary);
+    }
     ui.add_space(10.0);
 
     let importing = app.spotify_playlist_import_pending;
-    let web_sign_in_enabled = app.can_start_spotify_web_sign_in();
-    import_options(
-        ui,
-        &palette,
-        &app.spotify_web,
-        &mut app.actions,
-        !importing,
-        web_sign_in_enabled,
-    );
+    let import_first = app.initial_web_import_visible() || app.show_onboarding;
+    if import_first {
+        show_import_options(app, ui, !importing);
+    }
     if app.show_onboarding && app.is_connected() && app.user.is_some() {
         paragraph(ui, &palette, "You’re already connected to Spotify.");
         return;
@@ -170,6 +163,23 @@ fn card(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
             );
         }
     }
+    if !import_first {
+        ui.separator();
+        show_import_options(app, ui, !importing);
+    }
+}
+
+fn show_import_options(app: &mut App, ui: &mut egui::Ui, onboarding: bool) {
+    let web_sign_in_enabled = app.can_start_spotify_web_sign_in();
+    import_options(
+        ui,
+        &app.palette,
+        &app.spotify_web,
+        &mut app.actions,
+        onboarding,
+        web_sign_in_enabled,
+        app.offline,
+    );
 }
 
 fn import_options(
@@ -179,8 +189,61 @@ fn import_options(
     actions: &mut Vec<Action>,
     onboarding: bool,
     web_sign_in_enabled: bool,
+    offline: bool,
 ) {
-    theme::text(ui, "Import from Spotify", theme::bold(22.0), palette.text);
+    theme::text(ui, "Import and play here", theme::bold(22.0), palette.text);
+    paragraph(
+        ui,
+        palette,
+        "Paste a track list with titles and artists or import a public or unlisted YouTube playlist. Neither needs a Spotify account or Client ID.",
+    );
+    paragraph(
+        ui,
+        palette,
+        "Without Spotify Connect, playback uses third-party recordings, not Spotify audio. Matches may be unavailable or need review.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, "Paste track list").clicked() {
+            actions.push(Action::OpenLocalLibrary);
+            if onboarding {
+                super::local_playlists::open_library_paste(ui.ctx());
+            } else {
+                super::local_playlists::open_paste(ui.ctx());
+            }
+        }
+        if ui
+            .add_enabled_ui(!offline, |ui| {
+                secondary_button(ui, "Import a YouTube playlist")
+            })
+            .inner
+            .clicked()
+        {
+            actions.push(Action::OpenLocalLibrary);
+            super::local_playlists::open_youtube_import(ui.ctx());
+        }
+        if ui
+            .add_enabled_ui(!offline, |ui| {
+                secondary_button(ui, "Choose Spotify export file")
+            })
+            .inner
+            .clicked()
+        {
+            actions.push(Action::OpenLocalLibrary);
+            actions.push(Action::ChooseSpotifyExportFile);
+        }
+    });
+    paragraph(
+        ui,
+        palette,
+        "The export file is Playlist JSON from your Spotify account data download.",
+    );
+    ui.add_space(8.0);
+    wrapped(
+        ui,
+        "Optional Spotify web sign-in",
+        theme::semibold(16.0),
+        palette.text,
+    );
     match web {
         WebSession::WaitingForSignIn | WebSession::Connecting => {
             progress(ui, palette, "Connecting Spotify import…");
@@ -213,25 +276,6 @@ fn import_options(
             }
         }
     }
-    paragraph(
-        ui,
-        palette,
-        "Import a Playlist JSON file from your Spotify account data download, or copy song links from Spotify. Neither requires connecting your account to Oxidify.",
-    );
-    ui.horizontal_wrapped(|ui| {
-        if secondary_button(ui, "Choose Spotify export file").clicked() {
-            actions.push(Action::OpenLocalLibrary);
-            actions.push(Action::ChooseSpotifyExportFile);
-        }
-        if secondary_button(ui, "Paste track list").clicked() {
-            actions.push(Action::OpenLocalLibrary);
-            if onboarding {
-                super::local_playlists::open_library_paste(ui.ctx());
-            } else {
-                super::local_playlists::open_paste(ui.ctx());
-            }
-        }
-    });
     ui.separator();
 }
 

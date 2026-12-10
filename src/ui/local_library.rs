@@ -97,19 +97,71 @@ pub(super) fn home(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(14.0);
         theme::text(
             ui,
-            "Bring your playlists to Oxidify",
+            "Import and play here",
             theme::semibold(18.0),
             palette.text,
         );
-        theme::subtle(
+        wrapped(
             ui,
             &palette,
-            "Imported playlists are saved in Your Library on this device.",
+            "Paste a track list with titles and artists or import a public or unlisted YouTube playlist. Neither needs a Spotify account or Client ID.",
         );
-        import_button(app, ui);
+        wrapped(
+            ui,
+            &palette,
+            "Playback uses third-party recordings, not Spotify audio. Matches may be unavailable or need review. Playlists are saved on this device.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            if theme::pill_button(ui, &palette, "Paste track list", true).clicked() {
+                super::local_playlists::open_library_paste(ui.ctx());
+            }
+            if ui
+                .add_enabled_ui(!app.offline, |ui| {
+                    theme::pill_button(ui, &palette, "Import a YouTube playlist", false)
+                })
+                .inner
+                .clicked()
+            {
+                super::local_playlists::open_youtube_import(ui.ctx());
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            import_button(app, ui);
+            if ui
+                .add_enabled_ui(!app.offline, |ui| {
+                    theme::pill_button(ui, &palette, "Spotify web import", false)
+                })
+                .inner
+                .clicked()
+            {
+                app.actions.push(Action::OpenSpotifyWebPlaylistPicker);
+            }
+        });
+        ui.add_space(14.0);
+        theme::text(ui, "Connect Spotify", theme::semibold(18.0), palette.text);
+        wrapped(
+            ui,
+            &palette,
+            "Connect a Spotify developer app to browse your Spotify library. Spotify Connect playback requires confirmed Premium.",
+        );
+        if theme::pill_button(ui, &palette, "Connect Spotify", false).clicked() {
+            app.actions.push(Action::ShowSignIn);
+        }
     } else {
         show_playlists(app, ui, "");
     }
+}
+
+fn wrapped(ui: &mut egui::Ui, palette: &theme::Palette, text: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(theme::regular(13.0))
+                .color(palette.secondary),
+        )
+        .wrap(),
+    );
 }
 
 pub(super) fn search(app: &mut App, ui: &mut egui::Ui) {
