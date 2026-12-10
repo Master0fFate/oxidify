@@ -63,31 +63,34 @@ should show 200 and roughly 0.15 seconds. The failure URL replaces the ID with
 ## App routing is an explicit prerequisite
 
 The server is plain HTTP and **does not intercept** the app's HTTPS requests to
-`i.ytimg.com`. This checkout supplies neither a routing hook nor the isolated
-DNS/TLS infrastructure needed by the protocol. Without a verified, fail-closed
-loopback route that maintains TLS validation, the app cannot consume this
-fixture and app comparison is **not runnable**. Do not edit the host machine's
-hosts file or trust store, disable TLS validation, connect to the internet, or
-use a real profile to work around that. For a valid app run, arrange the
-protocol's disposable VM DNS/TLS endpoint or an equivalent opt-in test hook in
-**every** compared build, verify the hostname, certificate validation and
-loopback termination, and preserve the routing evidence. A plain HTTP smoke is
-not this verification.
+`i.ytimg.com`. This checkout does not provide an app routing hook or isolated
+DNS/TLS infrastructure. The stationary receipt below used a separate throwaway
+loopback TLS proxy; it is not the checked-in HTTP server and is not a complete
+protocol comparison. Without a verified, fail-closed loopback route that
+maintains TLS validation, an app comparison is **not runnable**. Do not edit the
+host machine's hosts file or trust store, disable TLS validation, connect to the
+internet, or use a real profile to work around that. For a valid comparison,
+arrange the protocol's disposable VM DNS/TLS endpoint or an equivalent opt-in
+route for **every** compared build, verify the hostname, certificate validation
+and loopback termination, and preserve the routing evidence. A plain HTTP smoke
+is not this verification.
 
 After routing is verified, use a fresh disposable profile copy per process and
 preserve the untouched fixture data and hashes. For example, with a pre-created
-empty disposable directory `$profileDir`:
+empty disposable directory `$profileDir` and a verified executable path in
+`$baselineDemoExe`:
 
 ```powershell
 Copy-Item debug/listening-polish/thumbnail-fixture-data/profile/demo-local-playlists.json $profileDir
-& 'C:/Users/fate/AppData/Local/Temp/oxidify-polish.K3j0ni/a36ff60-demo.exe' --demo-local --demo-local-profile $profileDir
+& $baselineDemoExe --demo-local --demo-local-profile $profileDir
 ```
 
 Verify the baseline binary hash, demo behavior and build options as described
 in the protocol; open `Thumbnail fixture 160` and verify row order and images.
 Use `--demo-local` for the candidate too; never run the normal profile. The
 app can rewrite its profile file, so keep it separate from the generator's
-verified source. No app, candidate or upstream was run for the smoke below.
+verified source. The HTTP smoke below did not run an app or upstream; the
+separate stationary app receipt follows it.
 
 ## Collecting comparable app evidence
 
@@ -127,3 +130,48 @@ client elapsed times were 152.225 ms and 151.974 ms. The failure returned 503
 in 16.386 ms and the unknown route 404 in 15.300 ms. Four fixture events
 recorded completed writes. These are one-run HTTP fixture timings, not app
 viewport, presentation, readiness, or upstream comparison results.
+
+## Stationary native app receipt
+
+Priya Narang (fictional graphics performance test engineer) records one
+stationary synthetic-thumbnail run per build, not a protocol performance
+trial. The Windows x64 debug demo binaries were supplied for baseline
+`a36ff60a5b3fb34950a8dc902fe6da25210e7004` and exact candidate
+`1b0fd6b25cc498d92c5dcb9917ba701e5eace644`. Their respective executable
+SHA-256 values were
+`f9a7fb3c2c953376fb37a094d50e08da2fcc4f04b52074ffbd3d72254afb7bf1` and
+`c682c2b50aa7d683569f71d86d3d4e92d9b20ce2cf82f384d4a9c2da9e4bcad8`.
+The fixture playlist SHA-256 was
+`e656890aeecab3bb0bce900f4be84ab746c4c5135eee6fc7dd981394b433ac19`.
+
+A throwaway local Python harness generated an ephemeral CA and a leaf for
+`i.ytimg.com`, ran a concurrent loopback TLS proxy with no upstream forwarding,
+and supplied the CA via per-process `SSL_CERT_FILE`. Per-process proxy
+variables, including `HTTPS_PROXY`, pointed to that proxy; it accepted only
+`CONNECT i.ytimg.com:443` and synthetic fixture GET paths. No hosts or system
+trust-store edits were used, and artwork did not use the external network. The stub
+served the generated JPEGs with an intentional 150 ms delay. The scratch
+harness and raw request-event JSON were local, throwaway artifacts, not a
+checked-in reproducible harness or a durable evidence archive. A future run
+must independently establish and verify the same fail-closed routing and TLS
+validation; this receipt is not a general isolation certification.
+
+Both launches used `--demo-local --demo-local-profile <fixture-profile>
+--demo-page imported-playlist:990001 --demo-shot <png> --demo-shot-delay 1600`
+with isolated per-process temporary app directories. The harness reused the
+synthetic profile; unlike the protocol's recommended fresh profile copies, it
+did not establish independent profile state. Both processes exited 0. Each
+PNG was 1240 × 800 and showed six visual tiles; their identical SHA-256 was
+`4f5b775188aebd3a017b4d8c0e0dc758de14d3f3b8f790e2481cc9c03e73cd14`.
+The fixture events recorded six distinct GETs for baseline versus eight for
+candidate: the same six foreground IDs plus two speculative IDs in the
+candidate. Peak in-flight requests were six versus eight. No duplicate network
+request appeared among those first six IDs; the duplicate-row stress section
+was not exercised. The deliberately controlled 150 ms server delay is not a
+presentation or first-visible latency metric.
+
+This single static capture establishes neither scrolling nor warm-disk behavior,
+upstream performance, or confirmed first-visible latency. It has no presented
+frame timestamps, viewport-entry record, admission instrumentation, paired
+trials, or acceptance-gate result. The protocol's missing signals and gates
+remain unchanged.

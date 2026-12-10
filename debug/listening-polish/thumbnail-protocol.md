@@ -1,12 +1,14 @@
 # Local-playlist thumbnail run sheet
 
-Status: **fixture runnable; app comparison not run**. The opt-in loopback
-fixture server and its HTTP smoke are available in
-[`thumbnail-fixture.md`](thumbnail-fixture.md); the smoke is not an app
-benchmark. The comparison gates remain closed until offline app routing, a
-truly preserved disposable cache for warm-disk trials, and presented-frame
-evidence are verified. This checkout also lacks an automated scroll driver
-and frame-timestamp collector. App measurements below are **missing**, not
+Status: **fixture runnable; one stationary native app smoke per build; protocol
+comparison not run**. The fixture, HTTP smoke and bounded app receipt are in
+[`thumbnail-fixture.md`](thumbnail-fixture.md); neither smoke is an app
+performance benchmark. A throwaway per-process loopback TLS proxy supplied the
+stationary runs; it is not checked in and must be independently verified for
+future comparisons. The comparison gates remain closed pending the required
+routing evidence, truly preserved disposable cache for warm-disk trials, and
+presented-frame evidence. This checkout also lacks an automated scroll driver
+and frame-timestamp collector. Protocol measurements below are **missing**, not
 zero or a pass. Do not compare live Spotify/YouTube traffic or a real profile.
 
 ## Isolation and inputs
@@ -18,12 +20,13 @@ profile. Demo local mode creates an isolated temporary app directory; inspect
 the actual cache directory before each run. `--demo-local-profile` persists
 only the synthetic playlist file, not the artwork cache across launches.
 
-Compare baseline `a36ff60` with the candidate commit. Build both with the same
-Rust toolchain and `demo` feature after the project vendor/build prerequisites
-are satisfied. Record full commit IDs, toolchain, build command, executable
-hashes and build output. The conductor supplied a baseline demo executable at
-`C:/Users/fate/AppData/Local/Temp/oxidify-polish.K3j0ni/a36ff60-demo.exe`;
-its hash, exact build options and behavior must be verified before use. Native
+Compare baseline `a36ff60a5b3fb34950a8dc902fe6da25210e7004` with the candidate
+commit. Build both with the same Rust toolchain and `demo` feature after the
+project vendor/build prerequisites are satisfied. Record full commit IDs,
+toolchain, build command, executable hashes and build output; verify any
+supplied binary's provenance, build options and behavior before use. The
+stationary receipt identifies the exact candidate and hashes used for that
+limited run; it does not establish a release-build comparison. Native
 upstream v0.4.1 (`80eeda1f15c36b89aff089f733b30c46d5a43419`) and upstream
 main (`62004c8849cf848d731b4202a05223dd3770c794`) are reference identities,
 not measured results. If a native upstream binary and equivalent fixture path
@@ -47,11 +50,14 @@ alone cannot supply this fixture. Use a disposable isolated VM with a
 controlled DNS/TLS endpoint for that hostname and a test-only trust root, or
 an equivalent explicitly opt-in test routing hook in **both** builds. Verify
 TLS validation is active, all thumbnail connections terminate at the fixture,
-and any unexpected destination fails closed. Remove the test trust root and
-routing with the VM. Do not modify real machine trust or hosts files, weaken
+and any unexpected destination fails closed. A process-scoped HTTPS proxy and
+ephemeral CA may provide an equivalent route if these properties are verified;
+the separate stationary receipt describes one such throwaway setup, not a
+reusable checked-in harness. Remove the test trust root and routing with the
+VM or process. Do not modify real machine trust or hosts files, weaken
 production TLS, or permit network access. Record fixture server version,
 configuration, asset manifest and routing verification. Without these, stop:
-there is no valid offline result.
+there is no valid protocol comparison.
 
 The demo fixture can be loaded via a separately created disposable
 `--demo-local-profile` directory containing `demo-local-playlists.json` in
