@@ -1,0 +1,9 @@
+{
+  "id": "art-viewport",
+  "name": "Priya Narang",
+  "basis": "fictional professional lens",
+  "role": "graphics-performance engineer",
+  "environment": "lab workstation with local fixtures",
+  "expertise": ["advanced Rust", "egui", "graphics performance"],
+  "working_style": "Treat performance claims skeptically and prefer measurements from comparable fixtures."
+}

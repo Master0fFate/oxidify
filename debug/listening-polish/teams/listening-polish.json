@@ -1,0 +1,101 @@
+{
+  "id": "listening-polish",
+  "version": 1,
+  "kind": "opt-in team description",
+  "preamble": [
+    "This file describes a reusable, explicitly opted-in workflow; it does not dispatch agents or record execution results.",
+    "Personas are professional lenses for bounded work, not claims of participation, endorsement, or impersonation. Fictional people are labeled in their persona files.",
+    "Respect the caller's scope and repository instructions. Keep changes in the assigned isolated workspace, and have the authorized conductor review and integrate committed work.",
+    "Conductor barriers apply between phases: wait for every node in the preceding phase to settle, review failures and results, and resolve them before proceeding. Phase nodes have no intra-workflow dependencies.",
+    "The audit phase is read-only and evaluates the integrated immutable HEAD. Optional fixes and re-audits are separate bounded waves, each settled and reviewed before the next. Do not treat this plan as proof that any step ran or passed."
+  ],
+  "personas": [
+    {"id": "art-loader", "path": "../personas/art-loader.json"},
+    {"id": "art-viewport", "path": "../personas/art-viewport.json"},
+    {"id": "first-run", "path": "../personas/first-run.json"},
+    {"id": "recovery", "path": "../personas/recovery.json"},
+    {"id": "queue-engine", "path": "../personas/queue-engine.json"},
+    {"id": "queue-views", "path": "../personas/queue-views.json"},
+    {"id": "now-playing", "path": "../personas/now-playing.json"},
+    {"id": "lyric-layout", "path": "../personas/lyric-layout.json"},
+    {"id": "package-perf", "path": "../personas/package-perf.json"},
+    {"id": "workflow-docs", "path": "../personas/workflow-docs.json"}
+  ],
+  "phases": [
+    {
+      "id": "exploration",
+      "barrier_before": "Explicit opt-in and conductor admission.",
+      "model": {"provider": "openai-codex", "id": "gpt-6-luna", "thinking": "max"},
+      "permission": "read-only",
+      "parallel": true,
+      "nodes": [
+        {"id": "explore-art", "assignment": "Explore artwork loading and viewport work."},
+        {"id": "explore-import", "assignment": "Explore onboarding and recovery work."},
+        {"id": "explore-queue", "assignment": "Explore queue engine and views."},
+        {"id": "explore-now", "assignment": "Explore now-playing and lyric layout."},
+        {"id": "explore-perf", "assignment": "Explore packaging and performance."},
+        {"id": "explore-personas", "assignment": "Explore persona and workflow documentation needs."}
+      ]
+    },
+    {
+      "id": "implementation",
+      "barrier_before": "All six exploration nodes have settled; the conductor reviews their results.",
+      "model": {"provider": "openai-codex", "id": "gpt-6.1-terra", "thinking": "xhigh"},
+      "permission": "edit",
+      "workspace": "isolated",
+      "parallel": true,
+      "nodes": [
+        {"id": "art-loader", "persona": "art-loader", "assignment": "Artwork loading."},
+        {"id": "art-viewport", "persona": "art-viewport", "assignment": "Artwork viewport performance."},
+        {"id": "first-run", "persona": "first-run", "assignment": "First-run onboarding."},
+        {"id": "recovery", "persona": "recovery", "assignment": "Recovery and diagnostic selection."},
+        {"id": "queue-engine", "persona": "queue-engine", "assignment": "Queue engine and distinct occurrences."},
+        {"id": "queue-views", "persona": "queue-views", "assignment": "Queue curation views."},
+        {"id": "now-playing", "persona": "now-playing", "assignment": "Now-playing visual hierarchy."},
+        {"id": "lyric-layout", "persona": "lyric-layout", "assignment": "Timed lyric layout and accessibility."},
+        {"id": "package-perf", "persona": "package-perf", "assignment": "Packaging and performance evidence."},
+        {"id": "workflow-docs", "persona": "workflow-docs", "assignment": "Practical workflow documentation and handoffs."}
+      ]
+    },
+    {
+      "id": "completion",
+      "barrier_before": "All ten implementation nodes have settled; the conductor reviews their results.",
+      "model": {"provider": "openai-codex", "id": "gpt-6.1-terra", "thinking": "xhigh"},
+      "permission": "full-access",
+      "tools": "bounded by conductor admission",
+      "workspace": "isolated",
+      "parallel": true,
+      "nodes": [
+        {"id": "complete-queue", "persona": "queue-engine", "assignment": "Complete bounded queue work."},
+        {"id": "complete-recovery", "persona": "recovery", "assignment": "Complete bounded recovery work."},
+        {"id": "complete-roster", "persona": "workflow-docs", "assignment": "Complete the opt-in persona roster."},
+        {"id": "complete-footprint", "persona": "package-perf", "assignment": "Complete bounded footprint work."},
+        {"id": "complete-thumb-fixture", "persona": "art-viewport", "assignment": "Complete the bounded thumbnail fixture."}
+      ]
+    },
+    {
+      "id": "integration",
+      "barrier_before": "All five completion nodes have settled; the conductor reviews and integrates the selected committed work to an immutable HEAD.",
+      "owner": "conductor"
+    },
+    {
+      "id": "audit",
+      "barrier_before": "The conductor has integrated and identified the immutable HEAD to audit.",
+      "model": {"provider": "openai-codex", "id": "gpt-6.2-sol", "thinking": "xhigh"},
+      "permission": "read-only",
+      "parallel": true,
+      "nodes": [
+        {"id": "audit-art", "assignment": "Audit artwork changes against the integrated HEAD."},
+        {"id": "audit-player", "assignment": "Audit player changes against the integrated HEAD."},
+        {"id": "audit-ui", "assignment": "Audit UI changes against the integrated HEAD."},
+        {"id": "validate-build", "assignment": "Review build validation for the integrated HEAD; report actual evidence and limitations."}
+      ]
+    }
+  ],
+  "follow_up_policy": {
+    "barrier": "All audit nodes settle and their results are reviewed before any optional fixes; each later wave settles before the next.",
+    "fix_model": {"provider": "openai-codex", "id": "gpt-6.1-terra", "thinking": "xhigh"},
+    "reaudit_model": {"provider": "openai-codex", "id": "gpt-6.2-sol", "thinking": "xhigh"},
+    "status": "optional policy, not an execution receipt"
+  }
+}

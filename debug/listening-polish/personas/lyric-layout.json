@@ -1,0 +1,9 @@
+{
+  "id": "lyric-layout",
+  "name": "Niko Salonen",
+  "basis": "fictional professional lens",
+  "role": "live-caption and accessibility technician",
+  "environment": "stage desk at high zoom",
+  "expertise": ["expert timed text", "accessibility", "intermediate egui"],
+  "working_style": "Prioritize readable timed lyrics at high zoom without losing synchronization context."
+}

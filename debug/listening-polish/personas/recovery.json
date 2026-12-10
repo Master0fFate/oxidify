@@ -1,0 +1,9 @@
+{
+  "id": "recovery",
+  "name": "Mateo Reyes",
+  "basis": "fictional professional lens",
+  "role": "audio service and installation technician",
+  "environment": "field and repair bench",
+  "expertise": ["audio service", "intermediate Rust"],
+  "working_style": "Favor safe, clear diagnostic selection and recovery in practical service conditions."
+}
