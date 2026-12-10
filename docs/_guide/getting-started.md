@@ -11,8 +11,9 @@ Get the installer or archive for your platform from the
 
 ## Listen without connecting Spotify
 
-Choose **Import and play here**, or use **Your Library → Import playlists**
-later. Connecting Spotify is optional for listening to saved imports.
+Under the first-run **Import and play here** heading, choose **Paste track
+list** or **Import a YouTube playlist**. Later, use **Your Library → Import
+playlists**. Connecting Spotify is optional for listening to saved imports.
 Alternate local audio streams third-party recordings on this computer, not
 Spotify audio or offline files. Without a connected Spotify app,
 **Settings → Account** shows **Local**.
@@ -29,8 +30,9 @@ recording’s thumbnail. You can set your own cover.
 
 ### Paste tracks without signing in
 
-Choose **Paste track list or playlist links**. In the Spotify desktop app,
-open a playlist, click a song, and press Ctrl+A then Ctrl+C (Cmd+A then
+Choose **Paste track list** on the first-run screen, or **Paste track list or
+playlist links** from **Your Library → Import playlists**. In the Spotify
+desktop app, open a playlist, click a song, and press Ctrl+A then Ctrl+C (Cmd+A then
 Cmd+C on Mac) to copy the track links. Or enter `Artist - Title`, one song
 per line. Paste into **Tracks** and choose **Save playlist**.
 
@@ -84,7 +86,7 @@ Choose **Open Spotify dashboard** in the help panel. Create an app and
 paste the address from **Copy address** into **Redirect URIs**. Click
 **Add**, select **Web API**, and save. Paste the **Client ID** into the
 **Spotify Client ID** field on the sign-in screen and choose
-**Sign in with Spotify**. Keep the Client Secret private.
+**Continue to Spotify**. Keep the Client Secret private.
 [See the setup steps]({{ "/make-it-even-faster/" | relative_url }}).
 
 Approve access in your browser, then return to Oxidify. If the browser
@@ -138,10 +140,11 @@ If you use your own yt-dlp, check that it
 [includes the challenge scripts](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 Alternate audio plays compatible AAC-LC/M4A, WebM/Opus, MP3, and WAV. You are responsible
 for provider endpoints, binaries, and terms. Podcasts are not supported. A weak match is never played; you
-can choose to skip to the next track instead. Playback starts as soon as the
-audio headers are in. An M4A file with metadata at the end may wait until download
-finishes. Network stalls and transient HTTP errors retry and resume from
-received ranges; several retries in a row without new bytes count as a
+can choose to skip to the next track instead. In **Performance** mode playback
+can start from audio headers and initial packets; an M4A file with metadata
+at the end may need to finish downloading first. **Quality** mode waits for
+the entire original recording to download before playback starts. Network
+stalls and transient HTTP errors retry and resume from received ranges; several retries in a row without new bytes count as a
 failure. A terminal transport or decode failure stops instead of skipping.
 
 ## Check the first run in a scratch VM
@@ -153,12 +156,12 @@ confirm the VM has audio output and network access, and use only a playlist
 and account you are authorized to use. Do not copy credentials, cookies,
 sign-in links, or full logs into the handoff.
 
-1. Start Oxidify normally. Choose **Import and play here**. Connecting Spotify
-   is optional; **Connect Spotify** is the separate developer-app route.
-2. In **Your Library → Import playlists**, choose **Paste track list or
-   playlist links**. Enter a known `Artist - Title` on its own line, then
+1. Start Oxidify normally. Under **Import and play here**, choose **Paste
+   track list** or **Import a YouTube playlist**. Connecting Spotify is
+   optional; **Connect Spotify** is the separate developer-app route.
+2. For a track list, enter a known `Artist - Title` on its own line, then
    **Save playlist**. Alternatively use a public or unlisted YouTube playlist
-   link via **Import a YouTube playlist**.
+   link. Later these options are under **Your Library → Import playlists**.
 3. Open the **Imported** playlist and choose **Play**. Confirm that a track
    starts and can be heard. If a match needs attention, open **Recordings**
    and review it; do not assume a third-party match is Spotify audio.
@@ -171,8 +174,9 @@ For a **simulated** check instead, use a binary built with the `demo` feature
 and start it with `--demo-local`. It creates a temporary application profile,
 loads a sample imported playlist, and simulates local playback. To retain
 sample playlist changes between runs, add `--demo-local-profile DIR` with a
-scratch directory. It does not establish that a real provider, import, or
-sound output works. Do not run plain `--demo` against a real profile: it does
+scratch directory. For a reproducible Windows offline sample with an empty
+playlist fixture, see the [footprint instructions](https://github.com/Master0fFate/oxidify/blob/main/debug/listening-polish/footprint-release-metadata.md#offline-windows-process-sample).
+It does not establish that a real provider, import, or sound output works. Do not run plain `--demo` against a real profile: it does
 not isolate the normal application directories.
 
 ## A few things worth knowing on day one

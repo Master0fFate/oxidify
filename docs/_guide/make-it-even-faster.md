@@ -30,7 +30,7 @@ on the sign-in screen has the same steps as this page.
    terms. Save your changes.
 4. Copy the **Client ID** from the app's page and paste it into the
    **Spotify Client ID** field on Oxidify's sign-in screen. Keep the Client
-   Secret private. Choose **Sign in with Spotify**, approve access in your
+   Secret private. Choose **Continue to Spotify**, approve access in your
    browser, then return to Oxidify.
 
 ## If you get stuck
