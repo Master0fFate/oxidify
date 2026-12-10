@@ -149,13 +149,16 @@ impl Session {
             .find(|index| !self.manual.contains(index))
             .map(|&index| self.tracks[index].uri.clone());
         let queued = self.queued();
+        let preserve_seed = self.context_len == 1
+            && self.appended_context.is_empty()
+            && current_index.is_some_and(|index| self.manual.contains(&index));
         let history: Vec<usize> = self.order[..self.index_in_order]
             .iter()
             .copied()
-            .filter(|index| self.manual.contains(index))
+            .filter(|index| self.manual.contains(index) || (preserve_seed && *index == 0))
             .collect();
         let mut manual = queued.clone();
-        manual.extend(&history);
+        manual.extend(history.iter().filter(|index| self.manual.contains(index)));
         if let Some(index) = current_index.filter(|index| self.manual.contains(index)) {
             manual.push(index);
         }
@@ -237,7 +240,11 @@ impl Session {
                 .unwrap_or_else(|| offset.min(context_len - 1))
         };
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
-        let history: Vec<usize> = history.into_iter().filter_map(mapped).collect();
+        let history: Vec<usize> = history
+            .into_iter()
+            .filter_map(|index| mapped(index).or_else(|| map_context(index)))
+            .filter(|index| !excluded.contains(index))
+            .collect();
         self.tracks = tracks;
         self.context_len = context_len;
         self.appended_context.clear();
