@@ -149,9 +149,10 @@ A throwaway local Python harness generated an ephemeral CA and a leaf for
 and supplied the CA via per-process `SSL_CERT_FILE`. Per-process proxy
 variables, including `HTTPS_PROXY`, pointed to that proxy; it accepted only
 `CONNECT i.ytimg.com:443` and synthetic fixture GET paths. No hosts or system
-trust-store edits were used, and artwork did not use the external network. The stub
-served the generated JPEGs with an intentional 150 ms delay. The scratch
-harness and raw request-event JSON were local, throwaway artifacts, not a
+trust-store edits were used. The proxy had no upstream forwarding, but this
+alone does not prove the app had no other route. The stub served the generated
+JPEGs with an intentional 150 ms delay. The scratch harness and raw
+request-event JSON were local, throwaway artifacts, not a
 checked-in reproducible harness or a durable evidence archive. A future run
 must independently establish and verify the same fail-closed routing and TLS
 validation; this receipt is not a general isolation certification.
@@ -161,14 +162,15 @@ Both launches used `--demo-local --demo-local-profile <fixture-profile>
 with isolated per-process temporary app directories. The harness reused the
 synthetic profile; unlike the protocol's recommended fresh profile copies, it
 did not establish independent profile state. Both processes exited 0. Each
-PNG was 1240 × 800 and showed six visual tiles; their identical SHA-256 was
+PNG was 1240 × 800 and showed six matching fixture JPEG IDs, one partly
+clipped; their identical SHA-256 was
 `4f5b775188aebd3a017b4d8c0e0dc758de14d3f3b8f790e2481cc9c03e73cd14`.
-The fixture events recorded six distinct GETs for baseline versus eight for
-candidate: the same six foreground IDs plus two speculative IDs in the
-candidate. Peak in-flight requests were six versus eight. No duplicate network
-request appeared among those first six IDs; the duplicate-row stress section
-was not exercised. The deliberately controlled 150 ms server delay is not a
-presentation or first-visible latency metric.
+Independent screenshot and event review found six distinct GETs for baseline
+versus eight for candidate, with peak in-flight counts of six versus eight and
+no repeated GETs. Two of the candidate's eight IDs were never visible in this
+center capture; this does not establish their behavior outside it. The
+duplicate-row stress section was not exercised. The deliberately controlled
+150 ms server delay is not a presentation or first-visible latency metric.
 
 This single static capture establishes neither scrolling nor warm-disk behavior,
 upstream performance, or confirmed first-visible latency. It has no presented
@@ -193,21 +195,23 @@ independent reproducible rebuild. No build was run here.
 The prior synthetic profile had been rewritten: its current playlist hash was
 `c9546434eda8ac7cbec271244801deb8e7ceab32e32f3acf0fea7281d3d7b3bb`,
 not the manifest's `e656890aeecab3bb0bce900f4be84ab746c4c5135eee6fc7dd981394b433ac19`.
-All 120 prior JPEGs matched their manifest. Regeneration with the same Pillow
-12.0.0 produced an identical manifest and the original playlist hash. A new
-local HTTP fixture smoke passed duplicate body/hash and delay checks, plus
-503 and unknown-route checks; this is **fixture delivery, not app latency**.
-The server clock timings were not presented-frame or decode measurements.
+Independent verification found matching manifests and 120/120 matching JPEG
+hashes in each tree. Regeneration with the same Pillow 12.0.0 produced the
+original playlist hash. A new local HTTP smoke returned two 200 responses with
+matching bodies/hashes and passed delay checks, plus a 503 and a 404. Another
+28 checks covered three successes, all 20 failure IDs, and five rejected routes.
+This is **fixture delivery, not app latency**; server timings were not
+presented-frame or decode measurements.
 
 Independent local-only **Python client** controls exercised a loopback proxy
 with no upstream forwarding: an unexpected CONNECT destination returned 403;
-the allowed hostname and test CA delivered the expected JPEG; an untrusted CA
-and a wrong hostname each failed certificate verification. Python 3.14's
-strict verifier rejected the prior scratch harness's certificate even on its
-positive control because the leaf lacked an Authority Key Identifier; a new
-strict-compatible ephemeral certificate allowed the positive control and both
-negative controls to run. This says nothing by itself about either binary's
-TLS behavior or the original receipt's Rust TLS validation. The controls did
+the allowed hostname and test CA returned 200 with the expected JPEG hash;
+an untrusted CA and a wrong hostname failed verification with errors 20 and
+62 respectively. Python 3.14's strict verifier rejected the prior scratch
+harness's certificate with error 85 because the leaf lacked an Authority Key
+Identifier; a new strict-compatible ephemeral certificate allowed the positive
+control and both negative controls to run. This says nothing by itself about
+either binary's TLS behavior or the original receipt's Rust TLS validation. The controls did
 not run an app, establish app destination coverage, or prove that a direct
 connection or proxy fallback was blocked. Historical source at both revisions
 contains a fallback HTTP client if proxy-client construction fails; the
@@ -240,40 +244,38 @@ Priya Narang continued the same receipt at workspace base
 `eae8a73cc7fbc1dce692ca6b7043dad493894ffe`, using unique scratch copies of the
 same supplied binaries identified above and a scratch copy of Python. The
 binary hashes of the copies matched the preceding receipt. No builds were run.
-No Oxidify executable was launched: after containment testing failed, neither
-binary was launched. The only active test clients were Python controls and
+After containment testing failed, neither Oxidify executable was launched.
+The only active test clients were Python controls and
 their only destinations were local/private listeners.
 
 With elevated PowerShell, temporary outbound Block rules scoped by exact program
-path were created separately for each copy. Their IPv4 remote addresses were
-`0.0.0.0-126.255.255.255` and `128.0.0.0-255.255.255.255`; IPv6 addresses
-were `::-::` and `::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff` (including
-IPv4-mapped addresses, excluding `::1`). All six rules appeared enabled in
+path were created separately for each copy, intended to cover non-loopback IPv4
+and IPv6, including IPv4-mapped addresses. All six rules appeared enabled in
 ActiveStore, with direction Outbound, action Block, profile Any, and the
 intended program and address filters. BFE and mpssvc were running; the
 ActiveStore profiles were enabled and allowed local firewall rules. Presence
 in ActiveStore is not itself proof of enforcement.
 
-The same copied Python client successfully connected before and **while** its
-block rules were present. The first listener was bound on Windows and reached
-both via `127.0.0.1` and the machine's own Wi-Fi address `192.168.18.13`;
-the latter may follow a local/loopback path and is not sufficient to diagnose
-non-local enforcement. A second listener was started inside the already
-installed WSL2 Ubuntu instance (initially stopped), reached over its private
-virtual interface at `172.30.39.17` and link-local IPv6 address
-`fe80::215:5dff:fe80:1869%53`. The same client received `ok` from IPv4,
-IPv4-mapped IPv6 (with `IPV6_V6ONLY=0`), and IPv6 link-local before and
-while blocked; an unruled Python executable also received `ok` while the rules
-were present. The first mapped-address attempt, before setting that socket
-option, failed with Windows error 10049 and was rerun correctly. This is a
-failed negative control for these actual paths, not proof of why the rules did
-not block them or of behavior on other interfaces. No external address was
-contacted. An independent process-identity check showed the copied executable
-path, not the original Python path.
+The copied Python client reached a listener in the already installed WSL2
+Ubuntu instance (initially stopped) before and **while** its block rules were
+present: IPv4, IPv4-mapped IPv6 (with `IPV6_V6ONLY=0`), and IPv6 link-local
+all returned `ok` in both phases. An unruled Python executable also succeeded
+on all three paths while the rules were present. The first mapped-address
+attempt failed with Windows error 10049 even before the rules, and was rerun
+with the socket option. An independent process-identity check confirmed the
+copied executable path for that control.
 
-Both scripts removed their uniquely named rules in `finally`; post-test
-ActiveStore queries found zero matching rules, and the listener processes were
-stopped. No hosts, trust store, global firewall profile, unrelated rule, or
+A separate Windows own-host listener test used the original, unruled Python
+in both phases; its `unrestricted-after` observation was still before rule
+removal. That own-host path may be local/loopback and cannot diagnose non-local
+enforcement. The WSL results are a failed negative control for those paths, not
+proof of why the rules did not block them or of behavior on other interfaces.
+No external address was contacted.
+
+Both scripts removed their uniquely named rules in `finally`; independent
+post-test ActiveStore queries found zero matching rules. The scripts attempted
+to terminate the listeners, but the WSL wrapper PID does not verify guest
+process exit. No hosts, trust store, global firewall profile, unrelated rule, or
 credential profile was edited. Starting the pre-existing WSL distribution was a
 lab control only; no optional feature was installed or enabled. The failure
 means this environment did **not** establish a suitable per-app offline
