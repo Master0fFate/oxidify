@@ -1587,7 +1587,6 @@ impl Engine {
 
     fn fail_or_skip(&mut self, message: String) {
         self.output.stop();
-        self.session.set_error(message);
         let skipping = self.config.skip_on_miss
             && self
                 .session
@@ -1595,11 +1594,13 @@ impl Engine {
                 .is_some_and(|track| !track.selected_direct)
             && self.miss_skips < MAX_MISS_SKIPS
             && self.session.peek_ahead(1).is_some();
-        self.emit_with_loading(skipping);
         if skipping {
             self.miss_skips = self.miss_skips.saturating_add(1);
             let advance = self.session.fail_next();
             self.follow(advance);
+        } else {
+            self.session.set_error(message);
+            self.emit();
         }
     }
 

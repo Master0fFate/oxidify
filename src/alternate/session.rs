@@ -413,10 +413,21 @@ impl Session {
         self.shuffle = enabled;
         if let Some(current) = current {
             if self.manual.contains(&current) && !self.shuffle {
-                self.rebuild_order(self.context_anchor, &queued);
-                self.order.retain(|&index| index != current);
-                self.index_in_order += 1;
-                self.order.insert(self.index_in_order, current);
+                let mut rest: Vec<usize> = (0..self.tracks.len())
+                    .filter(|index| {
+                        *index != current
+                            && !queued.contains(index)
+                            && !self.removed.contains(index)
+                    })
+                    .collect();
+                let after =
+                    rest.split_off(rest.partition_point(|&index| index <= self.context_anchor));
+                self.index_in_order = rest.len();
+                rest.push(current);
+                rest.extend(queued);
+                rest.extend(after);
+                self.order = rest;
+                self.queue_revision = next_view_revision();
             } else {
                 self.rebuild_order(current, &queued);
             }
