@@ -2367,7 +2367,9 @@ impl App {
             && matches!(self.local_playback, LocalPlayback::AlternateReady { .. })
             && match self.local.playback {
                 Playback::Loading => true,
-                Playback::Playing => !self.local.alternate_pcm_started,
+                Playback::Playing => {
+                    !self.local.alternate_pcm_started && !crate::demo::local_interaction(self)
+                }
                 Playback::Paused => self.local.error.is_some(),
                 Playback::Stopped => false,
             }

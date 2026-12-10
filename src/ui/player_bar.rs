@@ -363,6 +363,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     let playing = now.is_some_and(|now| now.playing);
     let loading = now.is_some_and(|now| now.loading);
     let starting = app.alternate_local()
+        && !crate::demo::local_interaction(app)
         && now.is_some_and(|now| now.local)
         && matches!(app.local.playback, Playback::Loading | Playback::Playing)
         && !app.local.alternate_pcm_started;

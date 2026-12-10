@@ -207,10 +207,11 @@ If the linked video cannot play, Oxidify reports the error rather than choosing 
 replacement. Check the same video in your browser. If it plays there but not in
 Oxidify, a generic yt-dlp error does not establish that the saved cookies are at
 fault. If the playlist changes during review, reopen the song and check the link
-again. After an alternate playback failure, the player bar offers **Retry** for
-the same failed occurrence and **Review recording** when it can identify the
-original imported row. Review is unavailable when the row cannot be verified,
-when its identity is duplicated, or while that playlist's recording search is
+again. After an alternate playback failure, open **Playback failed · Options**
+in the player bar. Choose **Retry** for the same failed occurrence.
+**Review recording** is available when the original imported row can be
+identified. Review is unavailable when the row cannot be verified, when its
+identity is duplicated, or while that playlist's recording search is
 running. Changes made in review apply to a later selection; select the song
 again to play the new choice.
 Choose a recording manually or use **Use suggested recordings →
@@ -393,7 +394,8 @@ that ask for a different kind of login are not connected this way yet.
 The microphone button in the player bar (or `L`) opens lyrics for the playing
 track beside the page. For timed lyrics, the current line is
 highlighted and the panel scrolls automatically; click a line to seek to it.
-Manual scrolling pauses automatic following, and **Follow** resumes it.
+Scrolling with the mouse wheel pauses automatic following, and **Follow**
+resumes it.
 Untimed lyrics do not auto-scroll; read them at your own pace. For timed
 lyrics, **Earlier** and **Later** adjust the line timing in 0.5-second steps,
 up to 10 seconds either way. Positive offsets show lines later; negative
