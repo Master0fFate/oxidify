@@ -56,9 +56,15 @@ ArchitecturesInstallIn64BitMode={#InnoArch}
 MinVersion=10.0
 LicenseFile=..\..\LICENSE
 OutputDir={#OutputDir}
+#ifdef FastLocal
+  #pragma message "Packaging a local installer (solid lzma2/fast)"
+OutputBaseFilename=oxidify-v{#Version}-{#Arch}-pc-windows-msvc-setup-local
+Compression=lzma2/fast
+#else
 OutputBaseFilename=oxidify-v{#Version}-{#Arch}-pc-windows-msvc-setup
-SetupIconFile=oxidify.ico
 Compression=lzma2/max
+#endif
+SetupIconFile=oxidify.ico
 SolidCompression=yes
 WizardStyle=modern
 ; First ask recent releases to run their orderly shutdown. `force` remains

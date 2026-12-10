@@ -207,6 +207,9 @@ listen to, for example `noto-fonts` and `noto-fonts-cjk` (Arch) or
 `fonts-noto` and `fonts-noto-cjk` (Debian or Ubuntu). A script with no face
 installed still shows as empty boxes.
 
+To package an existing Windows build, see
+[repackaging a Windows installer locally](https://github.com/Master0fFate/oxidify/blob/main/CONTRIBUTING.md#repackage-a-windows-installer-locally).
+
 A desktop entry is provided in `packaging/applications/oxidify.desktop`.
 
 Coming from Fastpotify? The first run imports your settings, sign-ins,

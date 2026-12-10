@@ -82,5 +82,47 @@ provides the complete development environment. CI repeats the test suite on
 Linux, macOS, and Windows. Passing CI is required, but does not replace review
 for correctness, product fit, maintainability, or security.
 
+## Repackage a Windows installer locally
+
+When Rust sources or build inputs change, build from the same checkout and
+keep its Cargo `target` directory (or use one stable, checkout-specific
+`CARGO_TARGET_DIR`) rather than creating a temporary target per build. Use the
+same target triple and release profile to let Cargo reuse unchanged work.
+Check for a newer yt-dlp release and verify the vendored payload before every
+new build, as described in [AGENTS.md](AGENTS.md). If only repackaging, skip
+Cargo entirely.
+
+Use Inno Setup 6.3 or later and an already verified release build. From the
+repo root in PowerShell, point `$iscc` to your installed compiler and set the
+paths to the exact `oxidify.exe` and staged Node directory you intend to
+package. Match `$version` and `$arch` to that build (`x86_64` or `aarch64`);
+nothing selects a binary or installs it for you.
+
+```powershell
+$iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe'
+$binary = 'C:\builds\verified\oxidify.exe'
+$runtime = 'C:\builds\verified\oxidify-runtime'
+$version = '1.2.4'
+$arch = 'x86_64'
+$output = Join-Path $PWD 'dist\local'
+& $iscc /DFastLocal "/DVersion=$version" "/DArch=$arch" "/DBinary=$binary" `
+    "/DRuntimeDir=$runtime" "/DOutputDir=$output" packaging\windows\oxidify.iss
+if (-not $? -or $LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
+```
+
+Reuse the matching Node payload produced by `third_party/node/stage.py`.
+If it isn't staged yet, use Python 3.11+ to run
+`python third_party/node/stage.py --target "$arch-pc-windows-msvc" --output "$runtime"`
+once before invoking ISCC, with `$runtime` set to a path that doesn't exist.
+This verifies the pinned archive before extracting `node.exe` and
+`node-LICENSE.txt`.
+
+ISCC reports when it compresses files and writes the installer. `/DFastLocal`
+uses solid `lzma2/fast` and writes the larger
+`dist\local\oxidify-v<version>-<arch>-pc-windows-msvc-setup-local.exe`.
+Don't ship it as a release asset or pick up an earlier output after a failed
+compile. Omit the flag for the unchanged release name and solid `lzma2/max`.
+Neither mode runs Cargo or downloads anything.
+
 By contributing, you agree that your contribution is licensed under the
 project's MIT License.
