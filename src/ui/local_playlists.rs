@@ -72,6 +72,7 @@ struct Panel {
     screen: Screen,
     revision: Option<u64>,
     review: Option<(u64, usize)>,
+    failed_review_revision: Option<(u64, u64, String, String)>,
     direct_review: bool,
     recording_link: String,
     recording_request: Option<u64>,
@@ -1211,6 +1212,24 @@ pub(crate) fn open_recording(ctx: &egui::Context, playlist: u64, index: usize) {
     });
 }
 
+pub(crate) fn open_failed_recording(
+    ctx: &egui::Context,
+    playlist: u64,
+    index: usize,
+    tracks_revision: u64,
+    queue_revision: u64,
+    uri: String,
+    error: String,
+) {
+    open_recording(ctx, playlist, index);
+    ctx.data_mut(|data| {
+        let id = modal_id();
+        let mut panel = data.remove_temp::<Panel>(id).unwrap_or_default();
+        panel.failed_review_revision = Some((tracks_revision, queue_revision, uri, error));
+        data.insert_temp(id, panel);
+    });
+}
+
 fn detail_track_menu(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -1306,13 +1325,32 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         ctx.data_mut(|data| data.remove::<bool>(id.with("open")));
         return;
     }
-    if changed {
+    let failed_review_changed = panel.failed_review_revision.as_ref().is_some_and(
+        |(tracks_revision, queue_revision, uri, error)| {
+            *tracks_revision != app.local_playlist_tracks_revision
+                || *queue_revision != app.local.queue_revision
+                || !app.alternate_local()
+                || !app.local.alternate_terminal_failure
+                || app.local.playback != crate::player::Playback::Paused
+                || app.local.loading
+                || app.any_play_pending()
+                || app.local.error.as_deref() != Some(error.as_str())
+                || !app
+                    .local
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.uri == *uri)
+                || panel.review != app.failed_alternate_row()
+        },
+    );
+    if changed || failed_review_changed {
         if let Some(request) = panel.recording_request.take() {
             app.actions
                 .push(Action::CancelLocalPlaylistRecording(request));
         }
         panel.recording_link.clear();
         panel.review = None;
+        panel.failed_review_revision = None;
         panel.confirm_suggestions = false;
         panel.filter = None;
     }

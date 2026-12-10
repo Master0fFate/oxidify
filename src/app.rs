@@ -403,6 +403,8 @@ pub struct App {
     pending_thumbnail_discards: HashSet<String>,
     pub(crate) local_playlist_selected: Option<u64>,
     pub(crate) local_playlist_revision: u64,
+    pub(crate) local_playlist_tracks_revision: u64,
+    local_playlist_playback_revision: Option<(u64, u64)>,
     pub(crate) local_playlist_error: Option<String>,
     pub(crate) local_playlist_matching: HashSet<u64>,
     pub(crate) local_playlist_progress: Option<(usize, usize)>,
@@ -698,6 +700,8 @@ impl App {
             pending_thumbnail_discards: HashSet::new(),
             local_playlist_selected: None,
             local_playlist_revision: 0,
+            local_playlist_tracks_revision: 0,
+            local_playlist_playback_revision: None,
             local_playlist_error: None,
             spotify_web_playlists: Vec::new(),
             spotify_web_loading: false,
@@ -2930,6 +2934,10 @@ impl App {
     pub(crate) fn failed_alternate_row(&self) -> Option<(u64, usize)> {
         let current = self.local.track.as_ref()?;
         let (id, index) = current.imported_row?;
+        if self.local_playlist_playback_revision != Some((id, self.local_playlist_tracks_revision))
+        {
+            return None;
+        }
         let playlist = self
             .settings
             .local_playlists
@@ -3041,6 +3049,7 @@ impl App {
                 shuffle: self.shuffle_wanted.then_some(true),
                 at: Instant::now(),
             };
+            self.local_playlist_playback_revision = Some((id, self.local_playlist_tracks_revision));
             #[cfg(any(test, feature = "demo"))]
             if crate::demo::local_interaction(self) {
                 if let Some(state) = crate::demo::play_local(&self.local, spec) {
@@ -3675,6 +3684,7 @@ impl App {
     }
 
     fn write_local_playlists(&mut self) -> bool {
+        self.local_playlist_tracks_revision = self.local_playlist_tracks_revision.wrapping_add(1);
         if self.offline {
             return true;
         }
@@ -7738,7 +7748,15 @@ impl App {
                         .is_some_and(|track| track.uri == uri)
                     && let Some((id, index)) = self.failed_alternate_row()
                 {
-                    crate::ui::local_playlists::open_recording(ctx, id, index);
+                    crate::ui::local_playlists::open_failed_recording(
+                        ctx,
+                        id,
+                        index,
+                        self.local_playlist_tracks_revision,
+                        revision,
+                        uri,
+                        error,
+                    );
                 }
             }
             Action::Next => {

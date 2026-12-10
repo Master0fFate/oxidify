@@ -48,7 +48,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // egui's cross-axis centring is unreliable across nested layouts of
             // mixed heights, so each region is placed in an explicit band that
             // is sized to its content and centred on the bar's midline.
-            now_playing_block(app, ui, left, now.as_ref());
+            if left.width() >= 64.0 {
+                now_playing_block(app, ui, left, now.as_ref());
+            }
 
             transport(app, ui, now.as_ref(), center);
 
@@ -327,6 +329,23 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     }
 }
 
+fn recovery_reason(error: &str) -> &'static str {
+    if error.starts_with("No confident match for ") {
+        "No confident recording match was found."
+    } else if error == "No compatible direct audio available for this recording." {
+        "No compatible audio was found for this recording."
+    } else if error.starts_with("Couldn't decode audio") || error == "Couldn't read matched audio."
+    {
+        "The recording could not be decoded or read."
+    } else if error == "Couldn't fetch matched audio." {
+        "The recording could not be fetched."
+    } else if error.starts_with("Couldn't start audio") {
+        "The audio output could not be started."
+    } else {
+        "Audio could not start or stopped unexpectedly."
+    }
+}
+
 fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region: Rect) {
     let palette = app.palette;
     // Everything here is placed with explicit rects: egui's implicit rows
@@ -343,6 +362,10 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     let playable = now.is_none_or(|now| now.can_control);
     let playing = now.is_some_and(|now| now.playing);
     let loading = now.is_some_and(|now| now.loading);
+    let starting = app.alternate_local()
+        && now.is_some_and(|now| now.local)
+        && matches!(app.local.playback, Playback::Loading | Playback::Playing)
+        && !app.local.alternate_pcm_started;
     let failure = if app.alternate_local()
         && app.local.alternate_terminal_failure
         && app.local.playback == Playback::Paused
@@ -432,13 +455,13 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 
     let disc = slot(widths[2]);
-    if loading || app.any_play_pending() {
+    if (loading || app.any_play_pending()) && !starting {
         let spot = Rect::from_center_size(disc.center(), Vec2::splat(36.0));
         theme::paint_gradient(ui, palette.gradient(), spot, spot, 18.0);
         let mut cell = centered(ui, disc);
         theme::spinner(&mut cell, 22.0, palette.on_accent);
     } else {
-        let icon = if playing {
+        let icon = if playing || starting {
             Icon::PauseFilled
         } else {
             Icon::PlayFilled
@@ -452,7 +475,13 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
             &palette,
             icon,
             36.0,
-            if playing { "Pause" } else { "Play" },
+            if starting {
+                "Cancel starting audio"
+            } else if playing {
+                "Pause"
+            } else {
+                "Play"
+            },
         )
         .clicked()
         {
@@ -516,29 +545,41 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
         recovery.set_clip_rect(recovery_rect.intersect(ui.clip_rect()));
-        recovery.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            theme::text(ui, "Failed", theme::medium(12.0), palette.danger)
-                .on_hover_text(format!("{error}\nSelect another track or check Playback in Settings."));
+        recovery.menu_button(egui::RichText::new("Playback failed · Options").size(11.0).color(palette.danger), |ui| {
+            ui.set_max_width(260.0);
+            ui.label(recovery_reason(&error));
+            ui.label("Retry, choose another song, or check Playback in Settings.");
             let revision = app.local.queue_revision;
-            if ui.button(egui::RichText::new("Retry").size(11.0)).clicked() {
+            if ui.button("Retry").clicked() {
                 app.actions.push(Action::RetryFailedAlternate {
                     revision,
                     uri: uri.clone(),
                     error: error.clone(),
                 });
+                ui.close();
             }
             let review = app.failed_alternate_row().is_some();
-            if ui.add_enabled(review, egui::Button::new(egui::RichText::new("Review recording").size(11.0)))
-                .on_disabled_hover_text("Cannot verify the original playlist row, or its recording search is still running.")
-                .clicked()
-            {
+            if ui.add_enabled(review, egui::Button::new("Review recording")).clicked() {
                 app.actions.push(Action::ReviewFailedAlternate { revision, uri, error });
+                ui.close();
+            }
+            if !review {
+                ui.label("Review unavailable: the original playlist row cannot be verified or the playlist is updating. Open the playlist to review it.");
             }
         });
         return;
     }
-    let slider_width = (region.width() - 120.0).clamp(120.0, 620.0);
+    if starting {
+        ui.painter().text(
+            pos2(region.center().x, row_cy),
+            egui::Align2::CENTER_CENTER,
+            "Starting audio",
+            theme::regular(11.5),
+            palette.secondary,
+        );
+        return;
+    }
+    let slider_width = (region.width() - 120.0).clamp(0.0, 620.0);
     let (position, duration) = now
         .map(|now| (now.position_ms, now.duration_ms))
         .unwrap_or((0, 0));
