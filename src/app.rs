@@ -1004,6 +1004,17 @@ impl App {
             )
     }
 
+    pub(crate) fn demo_local_interaction(&self) -> bool {
+        #[cfg(any(test, feature = "demo"))]
+        {
+            crate::demo::local_interaction(self)
+        }
+        #[cfg(not(any(test, feature = "demo")))]
+        {
+            false
+        }
+    }
+
     pub fn alternate_queue_revision(&self) -> Option<u64> {
         self.alternate_local().then_some(self.queue_revision)
     }
@@ -2368,7 +2379,7 @@ impl App {
             && match self.local.playback {
                 Playback::Loading => true,
                 Playback::Playing => {
-                    !self.local.alternate_pcm_started && !crate::demo::local_interaction(self)
+                    !self.local.alternate_pcm_started && !self.demo_local_interaction()
                 }
                 Playback::Paused => self.local.error.is_some(),
                 Playback::Stopped => false,
