@@ -259,6 +259,7 @@ fn big_cover(app: &App, ui: &mut egui::Ui, now: &NowPlaying, column: Rect, align
     widgets::paint_shadow(ui, &palette, cover, radius);
     widgets::paint_cover_from_after_failure(
         ui,
+        app.backend.art(),
         &palette,
         &[now.art_url.as_deref(), now.art_small.as_deref()],
         cover,

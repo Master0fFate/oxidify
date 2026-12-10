@@ -49,18 +49,19 @@ pub fn paint_cover_from(
     radius: f32,
     fallback: Icon,
 ) {
-    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, false);
+    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, None);
 }
 
 pub fn paint_cover_from_after_failure(
     ui: &Ui,
+    art: &crate::images::ArtLoader,
     palette: &Palette,
     urls: &[Option<&str>],
     rect: Rect,
     radius: f32,
     fallback: Icon,
 ) {
-    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, true);
+    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, Some(art));
 }
 
 fn paint_cover_candidates(
@@ -70,7 +71,7 @@ fn paint_cover_candidates(
     rect: Rect,
     radius: f32,
     fallback: Icon,
-    wait_for_failure: bool,
+    ordered_art: Option<&crate::images::ArtLoader>,
 ) {
     if !ui.is_rect_visible(rect) {
         return;
@@ -83,7 +84,11 @@ fn paint_cover_candidates(
                 loaded = true;
                 break;
             }
-            Ok(false) if wait_for_failure => break,
+            Ok(false)
+                if ordered_art.is_some_and(|art| !art.failed_during_cooldown(ui.ctx(), url)) =>
+            {
+                break;
+            }
             Ok(false) | Err(()) => {}
         }
     }

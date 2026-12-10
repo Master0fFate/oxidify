@@ -269,6 +269,17 @@ impl ArtLoader {
         result.as_ref().expect("completed artwork request").clone()
     }
 
+    pub(crate) fn failed_during_cooldown(&self, ctx: &egui::Context, uri: &str) -> bool {
+        let state = self.inner.state();
+        if let Some(Entry::Failed { at, .. }) = state.entries.get(uri)
+            && at.elapsed() <= RETRY_FAILED_AFTER
+        {
+            ctx.request_repaint_after(RETRY_FAILED_AFTER.saturating_sub(at.elapsed()));
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn retry_failed(
         &self,
         ctx: &egui::Context,
@@ -506,12 +517,9 @@ impl Inner {
             if speculative {
                 return None;
             }
-            if let Some(index) = state.queue.iter().rposition(|job| job.speculative) {
-                let dropped = state.queue.remove(index)?;
-                state.entries.remove(&dropped.url);
-            } else {
-                return None;
-            }
+            let index = state.queue.iter().rposition(|job| job.speculative)?;
+            let dropped = state.queue.remove(index)?;
+            state.entries.remove(&dropped.url);
         }
         if speculative
             && state.queue.iter().filter(|job| job.speculative).count() >= MAX_SPECULATIVE_ART

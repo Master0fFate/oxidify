@@ -152,6 +152,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     widgets::paint_shadow(ui, &palette, cover, 8.0);
     widgets::paint_cover_from_after_failure(
         ui,
+        app.backend.art(),
         &palette,
         &[now.art_url.as_deref(), now.art_small.as_deref()],
         cover,
