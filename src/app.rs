@@ -360,6 +360,7 @@ pub struct App {
     /// the first line), so it moves once per change; `None` until it has
     /// positioned itself at all for this track.
     pub lyrics_line_shown: Option<Option<usize>>,
+    pub lyrics_offset_ms: i32,
     pub show_devices: bool,
     pub toasts: Vec<Toast>,
     pub actions: Vec<Action>,
@@ -662,6 +663,7 @@ impl App {
             lyrics_request_id: 0,
             lyrics_following: true,
             lyrics_line_shown: None,
+            lyrics_offset_ms: 0,
             show_devices: false,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -2229,6 +2231,7 @@ impl App {
             return;
         }
         self.last_now_playing_uri = Some(now.uri.clone());
+        self.lyrics_offset_ms = 0;
         self.resume_context = self.playing_context_uri();
         self.resume_track = Some(now.uri.clone());
         self.resume_position_ms = 0;
@@ -8240,6 +8243,10 @@ impl App {
             }
             Action::SetHomeFilter(filter) => self.home.filter = filter,
             Action::RetryLyrics => self.request_lyrics(),
+            Action::SetLyricsOffset(offset) => {
+                self.lyrics_offset_ms = offset.clamp(-10_000, 10_000);
+                self.lyrics_line_shown = None;
+            }
             Action::ToggleFullscreenLyrics => {
                 self.fullscreen_lyrics = !self.fullscreen_lyrics;
                 self.fullscreen_reached = false;

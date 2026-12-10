@@ -65,14 +65,6 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                         {
                             app.actions.push(Action::ToggleFullscreenLyrics);
                         }
-                        let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
-                        if loaded
-                            && !app.lyrics_following
-                            && theme::pill_button(ui, &palette, "Follow", false).clicked()
-                        {
-                            app.lyrics_following = true;
-                            app.lyrics_line_shown = None;
-                        }
                     });
                 });
                 ui.add_space(8.0);
@@ -113,27 +105,43 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
             match app.now_playing() {
-                Some(now) if ui.available_width() >= COVER_BESIDE_MIN_WIDTH => {
-                    with_cover(app, ui, &now);
-                }
-                _ => contents(app, ui, FULLSCREEN_LINE_SIZE, true),
+                Some(now) => with_cover(app, ui, &now),
+                None => contents(app, ui, FULLSCREEN_LINE_SIZE, true),
             }
         });
 }
 
 fn with_cover(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let rest = ui.available_rect_before_wrap();
-    let below = Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() - 24.0));
+    let below = Rect::from_min_max(
+        rest.min,
+        pos2(rest.right(), (rest.bottom() - 24.0).max(rest.top())),
+    );
     let words = matches!(&app.lyrics, Loadable::Loaded(Some(lyrics)) if !lyrics.instrumental);
     let mut span = below;
-    if app.show_queue_panel {
-        let width = super::queue::fullscreen_column_width(app.settings.queue_width);
+    if app.show_queue_panel && below.width() >= 560.0 + COLUMN_GAP {
+        let width = super::queue::fullscreen_column_width(app.settings.queue_width)
+            .min(below.width() - 280.0 - COLUMN_GAP);
         span.max.x -= width + COLUMN_GAP;
         let column = Rect::from_min_max(pos2(below.right() - width, below.top()), below.max);
         let mut queue_ui = ui.new_child(UiBuilder::new().max_rect(column));
+        queue_ui.set_clip_rect(column.intersect(ui.clip_rect()));
         super::queue::fullscreen_column(app, &mut queue_ui);
+    } else if app.show_queue_panel {
+        theme::text(
+            ui,
+            "Queue hidden: not enough width",
+            theme::regular(13.0),
+            app.palette.secondary,
+        );
+        span.min.y = (span.min.y + 24.0).min(span.max.y);
     }
-    if words {
+    if span.width() < COVER_BESIDE_MIN_WIDTH || span.height() < 400.0 {
+        let mut content = ui.new_child(UiBuilder::new().max_rect(span));
+        content.set_clip_rect(span.intersect(ui.clip_rect()));
+        let line_size = (span.width() * 0.055).clamp(19.0, FULLSCREEN_LINE_SIZE);
+        contents(app, &mut content, line_size, true);
+    } else if words {
         cover_beside_lyrics(app, ui, now, span);
     } else {
         cover_alone(app, ui, now, span);
@@ -297,7 +305,14 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
         Loadable::Failed(error) => {
             let message = format!("Couldn't fetch the lyrics: {error}");
             ui.add_space(8.0);
-            theme::text(ui, message, theme::regular(13.0), palette.secondary);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(message)
+                        .font(theme::regular(13.0))
+                        .color(palette.secondary),
+                )
+                .wrap(),
+            );
             ui.add_space(8.0);
             if theme::pill_button(ui, &palette, "Try again", false).clicked() {
                 app.actions.push(Action::RetryLyrics);
@@ -327,12 +342,63 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
-    let active = lyrics.active_line(now.position_ms);
+    if lyrics.lines.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Mic,
+            "No lyrics",
+            "No lyrics found for this one.",
+        );
+        return;
+    }
+    if lyrics.synced {
+        ui.horizontal_wrapped(|ui| {
+            theme::text(ui, "Line timing", theme::semibold(13.0), palette.text);
+            if theme::pill_button(ui, &palette, "Earlier", false).clicked() {
+                app.actions
+                    .push(Action::SetLyricsOffset(app.lyrics_offset_ms - 500));
+            }
+            theme::text(
+                ui,
+                format!("{:+.1} s", app.lyrics_offset_ms as f32 / 1000.0),
+                theme::semibold(13.0),
+                palette.text,
+            );
+            if theme::pill_button(ui, &palette, "Later", false).clicked() {
+                app.actions
+                    .push(Action::SetLyricsOffset(app.lyrics_offset_ms + 500));
+            }
+            if theme::pill_button(ui, &palette, "Reset", false).clicked() {
+                app.actions.push(Action::SetLyricsOffset(0));
+            }
+            if !app.lyrics_following && theme::pill_button(ui, &palette, "Follow", false).clicked()
+            {
+                app.lyrics_following = true;
+                app.lyrics_line_shown = None;
+            }
+        });
+        theme::text(
+            ui,
+            "Negative: earlier · positive: later",
+            theme::regular(12.0),
+            palette.secondary,
+        );
+    } else {
+        theme::text(
+            ui,
+            "Untimed lyrics · scroll to read",
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    }
+    ui.add_space(8.0);
+    let adjusted = i64::from(now.position_ms) - i64::from(app.lyrics_offset_ms);
+    let active = (adjusted >= 0)
+        .then(|| lyrics.active_line(adjusted.min(i64::from(u32::MAX)) as u32))
+        .flatten();
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(active);
-    // The line being sung is bold and in the accent colour; every other
-    // line is quiet, regular text, the same before and after it has been
-    // sung. A line takes 220 ms to light up or fade, as in omarchy-lyrics.
-    let quiet = palette.text.gamma_multiply(0.45);
+    let quiet = palette.secondary;
     let body = if centered {
         Layout::top_down(Align::Center)
     } else {
@@ -369,7 +435,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
                         is_active,
                         crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
                     );
-                    let color = blend(quiet, palette.accent, lit);
+                    let color = blend(quiet, palette.text, lit);
                     let font = if lit > 0.5 {
                         theme::bold(line_size)
                     } else {
@@ -407,8 +473,17 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
                         if response.clicked()
                             && let Some(at_ms) = line.at_ms
                         {
-                            app.actions.push(Action::Seek(at_ms));
+                            let end = if now.duration_ms > 0 {
+                                now.duration_ms
+                            } else {
+                                u32::MAX
+                            };
+                            let target = (i64::from(at_ms) + i64::from(app.lyrics_offset_ms))
+                                .clamp(0, i64::from(end))
+                                as u32;
+                            app.actions.push(Action::Seek(target));
                             app.lyrics_following = true;
+                            app.lyrics_line_shown = None;
                         }
                     }
                     if is_active && follow {
@@ -416,26 +491,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
                     }
                     ui.add_space(LINE_GAP);
                 }
-                // Words without timing can only be followed by the clock: sit
-                // at the part of the text the song is probably at.
-                if app.lyrics_following && !lyrics.synced && now.duration_ms > 0 {
-                    let fraction =
-                        (f64::from(now.position_ms) / f64::from(now.duration_ms)).clamp(0.0, 1.0);
-                    let content = ui.min_rect();
-                    let y = content.top() + content.height() * fraction as f32;
-                    ui.scroll_to_rect(
-                        egui::Rect::from_min_max(
-                            egui::pos2(content.left(), y),
-                            egui::pos2(content.right(), y + 1.0),
-                        ),
-                        Some(Align::Center),
-                    );
-                }
                 ui.add_space(below);
             });
         });
-    // Scrolling by hand means the reader wants to look elsewhere; the
-    // Follow button in the header picks the song back up.
     if ui.rect_contains_pointer(scroll.inner_rect)
         && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
     {

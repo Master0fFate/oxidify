@@ -1046,6 +1046,7 @@ pub enum Action {
     SetHomeFilter(HomeFilter),
     ToggleFullscreenLyrics,
     RetryLyrics,
+    SetLyricsOffset(i32),
     ToggleDevicesPopup,
     CheckForUpdates,
     DownloadUpdate,

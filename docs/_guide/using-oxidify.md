@@ -387,13 +387,21 @@ The microphone button in the player bar (or `L`) opens lyrics for the playing
 track beside the page. For timed lyrics, the current line is
 highlighted and the panel scrolls automatically; click a line to seek to it.
 Manual scrolling pauses automatic following, and **Follow** resumes it.
+Untimed lyrics do not auto-scroll; read them at your own pace. For timed
+lyrics, **Earlier** and **Later** adjust the line timing in 0.5-second steps,
+up to 10 seconds either way. Positive offsets show lines later; negative
+ones show them earlier. **Reset** returns the offset to zero. The offset is
+kept in memory for the current track URI and resets when a different track
+becomes current; it does not change the audio. Seeking from a line uses the
+adjusted time, bounded by the start and known end of the track.
 The sung line stays a fifth of the way down, so the lines still to come
 fill the rest.
 The expand button in the panel, `F`, or `F11` shows the lyrics over the whole
-screen; `Esc`, `F`, or `F11` comes back. From 900 points wide the cover sits
-large beside them, with the title and artists under it, and a song without
+screen; `Esc`, `F`, or `F11` comes back. Where space allows, the cover sits
+beside them, with the title and artists under it, and a song without
 words shows just its cover with the reason beneath. `Q` adds the queue as a
-column on the right; drag its left edge to resize it.
+column on the right; drag its left edge to resize it. The queue is hidden
+when the available width is too small.
 Oxidify requests lyrics from Spotify when local playback is authorized.
 Otherwise, or when Spotify has no lyrics for a track, it uses
 [LRCLIB](https://lrclib.net), an open database that needs no account. In
