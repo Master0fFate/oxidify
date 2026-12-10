@@ -148,6 +148,7 @@ pub struct LocalTrack {
     /// A recording chosen for this track: play it instead of searching.
     pub video_id: Option<String>,
     pub selected_direct: bool,
+    pub imported_row: Option<(u64, usize)>,
 }
 
 impl LocalTrack {
@@ -180,6 +181,7 @@ pub struct LocalState {
     pub username: String,
     pub active_client: String,
     pub error: Option<String>,
+    pub alternate_terminal_failure: bool,
     pub seek_sequence: u64,
     /// Upcoming tracks after the current one. Empty for Spotify Connect.
     pub queue: Vec<LocalTrack>,
@@ -228,6 +230,11 @@ pub struct LoadSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerCommand {
     Toggle,
+    RetryFailedAlternate {
+        revision: u64,
+        uri: String,
+        error: String,
+    },
     Next,
     Previous,
     Seek(u32),
@@ -484,7 +491,8 @@ impl Engine {
             }
             PlayerCommand::PlayQueueRow { .. }
             | PlayerCommand::MoveQueueRowNext { .. }
-            | PlayerCommand::RemoveQueueRow { .. } => {}
+            | PlayerCommand::RemoveQueueRow { .. }
+            | PlayerCommand::RetryFailedAlternate { .. } => {}
             PlayerCommand::Load(spec) => {
                 let playing_track = spec
                     .offset_uri
@@ -820,6 +828,7 @@ fn local_track(item: &AudioItem) -> LocalTrack {
         is_episode,
         video_id: None,
         selected_direct: false,
+        imported_row: None,
     }
 }
 

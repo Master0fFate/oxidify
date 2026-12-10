@@ -756,6 +756,7 @@ pub(crate) fn local_tracks(playlist: &LocalPlaylist) -> Vec<crate::player::Local
                 duration_ms: track.duration_ms.unwrap_or(0),
                 video_id: recording.map(|candidate| candidate.id.clone()),
                 selected_direct: recording.is_some() && track.selected_direct,
+                imported_row: Some((playlist.id, index)),
                 ..crate::player::LocalTrack::default()
             }
         })

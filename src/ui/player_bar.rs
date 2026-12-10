@@ -4,7 +4,7 @@ use egui::{Align, Frame, Layout, Margin, Rect, Sense, UiBuilder, Vec2, pos2, vec
 
 use crate::app::{App, NowPlaying};
 use crate::model::{Action, DragTrack, Page};
-use crate::player::RepeatMode;
+use crate::player::{Playback, RepeatMode};
 use crate::theme::{self, Icon};
 use crate::util;
 
@@ -343,6 +343,20 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     let playable = now.is_none_or(|now| now.can_control);
     let playing = now.is_some_and(|now| now.playing);
     let loading = now.is_some_and(|now| now.loading);
+    let failure = if app.alternate_local()
+        && app.local.alternate_terminal_failure
+        && app.local.playback == Playback::Paused
+        && now.is_some_and(|now| now.local)
+        && !loading
+        && !app.any_play_pending()
+    {
+        app.local
+            .error
+            .clone()
+            .zip(app.local.track.as_ref().map(|track| track.uri.clone()))
+    } else {
+        None
+    };
     let shuffle = app.playing_context_shuffle();
     let repeat = now.map_or(app.wanted_repeat(), |now| now.repeat);
     let dim = if enabled {
@@ -430,7 +444,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
             Icon::PlayFilled
         };
         let mut cell = centered(ui, disc);
-        if !playable {
+        if !playable || failure.is_some() {
             cell.disable();
         }
         if theme::accent_button(
@@ -493,6 +507,37 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     // Progress row, just below the buttons (disc bottom + 6px gap + half of
     // the time text's line height).
     let row_cy = cy + 31.0;
+    if let Some((error, uri)) = failure {
+        let recovery_rect =
+            Rect::from_center_size(pos2(region.center().x, row_cy), vec2(region.width(), 26.0));
+        let mut recovery = ui.new_child(
+            UiBuilder::new()
+                .max_rect(recovery_rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        recovery.set_clip_rect(recovery_rect.intersect(ui.clip_rect()));
+        recovery.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            theme::text(ui, "Failed", theme::medium(12.0), palette.danger)
+                .on_hover_text(format!("{error}\nSelect another track or check Playback in Settings."));
+            let revision = app.local.queue_revision;
+            if ui.button(egui::RichText::new("Retry").size(11.0)).clicked() {
+                app.actions.push(Action::RetryFailedAlternate {
+                    revision,
+                    uri: uri.clone(),
+                    error: error.clone(),
+                });
+            }
+            let review = app.failed_alternate_row().is_some();
+            if ui.add_enabled(review, egui::Button::new(egui::RichText::new("Review recording").size(11.0)))
+                .on_disabled_hover_text("Cannot verify the original playlist row, or its recording search is still running.")
+                .clicked()
+            {
+                app.actions.push(Action::ReviewFailedAlternate { revision, uri, error });
+            }
+        });
+        return;
+    }
     let slider_width = (region.width() - 120.0).clamp(120.0, 620.0);
     let (position, duration) = now
         .map(|now| (now.position_ms, now.duration_ms))

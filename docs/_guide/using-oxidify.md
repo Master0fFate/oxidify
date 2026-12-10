@@ -207,7 +207,12 @@ If the linked video cannot play, Oxidify reports the error rather than choosing 
 replacement. Check the same video in your browser. If it plays there but not in
 Oxidify, a generic yt-dlp error does not establish that the saved cookies are at
 fault. If the playlist changes during review, reopen the song and check the link
-again.
+again. After an alternate playback failure, the player bar offers **Retry** for
+the same failed occurrence and **Review recording** when it can identify the
+original imported row. Review is unavailable when the row cannot be verified,
+when its identity is duplicated, or while that playlist's recording search is
+running. Changes made in review apply to a later selection; select the song
+again to play the new choice.
 Choose a recording manually or use **Use suggested recordings →
 Save suggested recordings** to save eligible candidates in one step. A
 suggestion is still not verified Spotify metadata. Existing choices stay

@@ -883,6 +883,16 @@ pub enum Action {
     ShufflePlay(String),
     SelectLocalPlayback,
     TogglePlay,
+    RetryFailedAlternate {
+        revision: u64,
+        uri: String,
+        error: String,
+    },
+    ReviewFailedAlternate {
+        revision: u64,
+        uri: String,
+        error: String,
+    },
     Next,
     Previous,
     Seek(u32),

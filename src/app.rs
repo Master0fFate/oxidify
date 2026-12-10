@@ -2904,6 +2904,31 @@ impl App {
         self.open(Page::ImportedPlaylist(id));
     }
 
+    pub(crate) fn failed_alternate_row(&self) -> Option<(u64, usize)> {
+        let current = self.local.track.as_ref()?;
+        let (id, index) = current.imported_row?;
+        let playlist = self
+            .settings
+            .local_playlists
+            .iter()
+            .find(|list| list.id == id)?;
+        if self.local_playlist_matching.contains(&id) {
+            return None;
+        }
+        let rows = crate::local_playlists::local_tracks(playlist);
+        let row = rows.get(index)?;
+        if row.uri != current.uri
+            || row.title != current.title
+            || row.artists != current.artists
+            || row.video_id != current.video_id
+            || row.selected_direct != current.selected_direct
+            || rows.iter().filter(|row| row.uri == current.uri).count() != 1
+        {
+            return None;
+        }
+        Some((id, index))
+    }
+
     fn play_local_playlist(&mut self, id: u64, track: Option<usize>) {
         self.play_local_playlist_at(id, track, 0);
     }
@@ -7657,6 +7682,41 @@ impl App {
                 self.play_request(request, true);
             }
             Action::TogglePlay => self.toggle_play(),
+            Action::RetryFailedAlternate {
+                revision,
+                uri,
+                error,
+            } => {
+                if self.alternate_local() {
+                    self.backend.player(PlayerCommand::RetryFailedAlternate {
+                        revision,
+                        uri,
+                        error,
+                    });
+                }
+            }
+            Action::ReviewFailedAlternate {
+                revision,
+                uri,
+                error,
+            } => {
+                if self.alternate_local()
+                    && self.local.queue_revision == revision
+                    && self.local.alternate_terminal_failure
+                    && self.local.playback == Playback::Paused
+                    && !self.local.loading
+                    && !self.any_play_pending()
+                    && self.local.error.as_deref() == Some(error.as_str())
+                    && self
+                        .local
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.uri == uri)
+                    && let Some((id, index)) = self.failed_alternate_row()
+                {
+                    crate::ui::local_playlists::open_recording(ctx, id, index);
+                }
+            }
             Action::Next => {
                 if !self.require_transport() {
                     return;

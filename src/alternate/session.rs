@@ -33,6 +33,7 @@ pub struct Session {
     shuffle: bool,
     repeat: RepeatMode,
     error: Option<String>,
+    terminal_failure: bool,
     seek_sequence: u64,
     connected: bool,
     source_label: Option<String>,
@@ -58,6 +59,7 @@ impl Session {
             shuffle: false,
             repeat: RepeatMode::Off,
             error: None,
+            terminal_failure: false,
             seek_sequence: 0,
             connected: true,
             source_label: None,
@@ -462,10 +464,17 @@ impl Session {
     }
 
     pub fn set_error(&mut self, message: String) {
+        self.queue_revision = next_view_revision();
+        self.terminal_failure = true;
         self.error = Some(message);
         self.playback = Playback::Paused;
         self.position_at = None;
         self.audio_ready = false;
+    }
+
+    pub fn set_nonterminal_error(&mut self, message: String) {
+        self.set_error(message);
+        self.terminal_failure = false;
     }
 
     pub fn stop(&mut self) {
@@ -517,6 +526,19 @@ impl Session {
     pub fn peek_ahead(&self, steps: usize) -> Option<&LocalTrack> {
         let index = self.index_in_order + steps;
         self.tracks.get(*self.order.get(index)?)
+    }
+
+    pub fn retry_failed(&mut self, revision: u64, uri: &str, error: &str) -> bool {
+        if self.queue_revision != revision
+            || self.playback != Playback::Paused
+            || !self.terminal_failure
+            || self.error.as_deref() != Some(error)
+            || self.current().is_none_or(|track| track.uri != uri)
+        {
+            return false;
+        }
+        self.begin_current();
+        true
     }
 
     pub fn select_queue_row(&mut self, revision: u64, index: Option<u32>, uri: &str) -> bool {
@@ -726,6 +748,7 @@ impl Session {
             username: String::new(),
             active_client: String::new(),
             error: self.error.clone(),
+            alternate_terminal_failure: self.terminal_failure && self.error.is_some(),
             seek_sequence: self.seek_sequence,
             queue: self.upcoming(),
             queue_revision: self.queue_revision,
@@ -847,6 +870,7 @@ mod tests {
             is_episode: false,
             video_id: None,
             selected_direct: false,
+            imported_row: None,
         }
     }
 

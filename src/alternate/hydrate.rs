@@ -376,6 +376,7 @@ pub fn local_from_track(track: &Track) -> LocalTrack {
         is_episode: false,
         video_id: None,
         selected_direct: false,
+        imported_row: None,
     }
 }
 

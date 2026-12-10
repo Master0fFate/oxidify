@@ -562,6 +562,21 @@ impl Engine {
                 }
                 other => self.follow(other),
             },
+            PlayerCommand::RetryFailedAlternate {
+                revision,
+                uri,
+                error,
+            } => {
+                if (!self.hydrating || self.seeded_play)
+                    && self.session.retry_failed(revision, &uri, &error)
+                {
+                    self.bump();
+                    self.output.stop();
+                    self.miss_skips = 0;
+                    self.unplayable.remove(&uri);
+                    self.start_resolve();
+                }
+            }
             PlayerCommand::Next => self.skip_keep_audio(true),
             PlayerCommand::Previous => {
                 if self.overlap_uri.is_none() && self.session.position_now() > 3_000 {
@@ -610,7 +625,8 @@ impl Engine {
             }
             PlayerCommand::AddToQueue(track) => {
                 if track.is_episode || uri_kind(&track.uri) == Some("episode") {
-                    self.session.set_error(PODCASTS_UNSUPPORTED.into());
+                    self.session
+                        .set_nonterminal_error(PODCASTS_UNSUPPORTED.into());
                     self.emit();
                     return;
                 }
@@ -840,6 +856,20 @@ impl Engine {
             self.follow(advance);
             return;
         };
+        if track.selected_direct {
+            if self.overlap_uri.is_some() {
+                return;
+            }
+            let advance = if forward {
+                self.session.skip_forward()
+            } else {
+                self.session.previous()
+            };
+            self.bump();
+            self.output.stop();
+            self.follow(advance);
+            return;
+        }
         if let Some(pending) = self.pending.take_if(|pending| !pending.reattach) {
             if let Some(decode) = pending.decode {
                 decode.stop();
@@ -1092,7 +1122,12 @@ impl Engine {
                 if self.drop_failed_prefetch(&uri, &error) {
                     return;
                 }
-                if self.is_current(&uri) || self.overlap_uri.as_deref() == Some(uri.as_str()) {
+                if self.overlap_uri.as_deref() == Some(uri.as_str()) {
+                    self.bump();
+                    self.output.stop();
+                    self.session.set_nonterminal_error(error);
+                    self.emit();
+                } else if self.is_current(&uri) {
                     self.fail_transport(error);
                 }
             }
@@ -1546,6 +1581,10 @@ impl Engine {
         self.output.stop();
         self.session.set_error(message);
         let skipping = self.config.skip_on_miss
+            && self
+                .session
+                .current()
+                .is_some_and(|track| !track.selected_direct)
             && self.miss_skips < MAX_MISS_SKIPS
             && self.session.peek_ahead(1).is_some();
         self.emit_with_loading(skipping);
@@ -1619,7 +1658,7 @@ impl Engine {
             if self.session.playback() == Playback::Playing {
                 self.output.stop();
             }
-            self.session.set_error(message);
+            self.session.set_nonterminal_error(message);
             self.emit();
         }
     }

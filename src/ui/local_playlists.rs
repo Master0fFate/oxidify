@@ -1191,7 +1191,7 @@ fn paint_detail_text(
     painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
 }
 
-fn open_recording(ctx: &egui::Context, playlist: u64, index: usize) {
+pub(crate) fn open_recording(ctx: &egui::Context, playlist: u64, index: usize) {
     open_panel(ctx, Screen::Matches(playlist), true);
     let id = modal_id();
     ctx.data_mut(|data| {
