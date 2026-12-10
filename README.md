@@ -215,16 +215,18 @@ never writes back to them.
 
 ## Use Oxidify with Spotify Free
 
-Oxidify opens to Home without requiring a Spotify connection. If you open
-Spotify web import from Home on your first launch, **Continue without Spotify**
-takes you straight back to Home without signing in or importing anything. You can import later through **Your Library →
-Import playlists** (expand the sidebar if it is collapsed). To reopen the
-setup screen from Settings, choose **About → Back to onboarding**.
+Choose **Import and play here** to start with a local playlist; connecting
+Spotify is optional. You can also import later through **Your Library →
+Import playlists** (expand the sidebar if it is collapsed). Web import has a
+separate Spotify sign-in, and returning without signing in does not import
+anything. To reopen setup, choose **Settings → About → Back to onboarding**.
+For a short live first-run checklist and a separate simulated sample, see
+[Getting Started](docs/_guide/getting-started.md#check-the-first-run-in-a-scratch-vm).
 
 You don’t need Spotify Premium or a developer app to import and play local
 playlists in Oxidify:
 
-- **Spotify web sign-in:** Choose **Sign in to import Spotify playlists** on the opening screen, or **Your Library → Import playlists → Import with Spotify web sign-in**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection. Tracks with valid metadata are imported even when Spotify marks them unplayable; alternate local audio looks for third-party recordings.
+- **Spotify web sign-in:** Choose **Your Library → Import playlists → Import with Spotify web sign-in**, then **Sign in to import Spotify playlists**. Sign in in the separate Spotify window, then choose a playlist or Liked Songs. This uses Spotify's web player interface, which can change without notice and may stop working. It is separate from the developer-app connection. Tracks with valid metadata are imported even when Spotify marks them unplayable; alternate local audio looks for third-party recordings.
 - **Paste track list or playlist links:** Copy individual songs from Spotify
   desktop, or enter `Artist - Title` one song per line. The paste screen
   flags invalid lines before saving. To copy whole Spotify playlists, paste
@@ -537,18 +539,15 @@ development use `cargo gc` to keep recent build artifacts and reclaim older ones
 covers the API models, dual-session routing, PKCE, the player state machine,
 and a headless render of every page, panel, and dialog.
 
-To look at the interface without a Spotify account, build with the `demo`
-feature and start it with sample data:
-
-```bash
-cargo install --locked cargo-gc --version 0.2.0
-cargo gc run --features demo -- --demo --demo-page playlist:pl1 --demo-show queue
-```
-
-Demo mode never writes settings. Add `--demo-show stress` on `playlist:pl1`
-to switch between ordinary, worst-case, empty, single-track, and 1,000-row data.
-The stress cases need no artwork downloads. `--demo-shot <PATH>` writes the
-window to a PNG and exits, which is how the screenshot above is made.
+To inspect a deterministic local sample without connecting Spotify, use a
+binary built with the `demo` feature and run it with `--demo-local`. It uses
+a temporary application profile and simulated playback; it does not prove a
+real import or audio stream works. Optionally add `--demo-local-profile DIR`
+to keep sample playlist changes in a scratch directory. Plain `--demo` does
+not isolate the normal application directories: use it only in an isolated
+profile or VM, never on a real profile. The
+[first-run checklist](docs/_guide/getting-started.md#check-the-first-run-in-a-scratch-vm)
+separates live and simulated checks.
 
 ## Contributing
 

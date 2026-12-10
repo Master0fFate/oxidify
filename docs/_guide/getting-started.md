@@ -11,10 +11,11 @@ Get the installer or archive for your platform from the
 
 ## Listen without connecting Spotify
 
-Start in **Your Library → Import playlists**. Connecting Spotify is optional
-for listening to saved imports. Alternate local audio streams third-party
-recordings on this computer, not Spotify audio or offline files. Without a
-connected Spotify app, **Settings → Account** shows **Local**.
+Choose **Import and play here**, or use **Your Library → Import playlists**
+later. Connecting Spotify is optional for listening to saved imports.
+Alternate local audio streams third-party recordings on this computer, not
+Spotify audio or offline files. Without a connected Spotify app,
+**Settings → Account** shows **Local**.
 
 ### Import a YouTube playlist
 
@@ -59,9 +60,8 @@ later, open the saved copy and choose **More → Refresh from Spotify**.
 
 Choose **Import playlists → Import with Spotify web sign-in** from Home or
 Your Library. Choose **Sign in to import Spotify playlists**, sign in in
-the separate Spotify window, then choose a playlist or Liked Songs. On your
-first launch, if you open this setup from Home, choose **Continue without
-Spotify** to return to Home without signing in or importing anything.
+the separate Spotify window, then choose a playlist or Liked Songs. Leaving
+without signing in does not import anything.
 
 This uses Spotify's web-player interfaces, which can change or stop working
 without notice. It does not connect Spotify playback. On Windows this feature
@@ -136,13 +136,44 @@ audio, install
 [Node.js 22+](https://nodejs.org/en/download/) on your PATH and restart Oxidify.
 If you use your own yt-dlp, check that it
 [includes the challenge scripts](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
-Alternate audio plays AAC/M4A or MP3, not Opus/WebM. You are responsible
+Alternate audio plays compatible AAC-LC/M4A, WebM/Opus, MP3, and WAV. You are responsible
 for provider endpoints, binaries, and terms. Podcasts are not supported. A weak match is never played; you
 can choose to skip to the next track instead. Playback starts as soon as the
 audio headers are in. An M4A file with metadata at the end may wait until download
 finishes. Network stalls and transient HTTP errors retry and resume from
 received ranges; several retries in a row without new bytes count as a
 failure. A terminal transport or decode failure stops instead of skipping.
+
+## Check the first run in a scratch VM
+
+This is a checklist for a **live** check, not a record that one has been run.
+Use a disposable VM and a fresh OS user profile with no Fastpotify data,
+saved Oxidify credentials, or personal files. Install a trusted production build,
+confirm the VM has audio output and network access, and use only a playlist
+and account you are authorized to use. Do not copy credentials, cookies,
+sign-in links, or full logs into the handoff.
+
+1. Start Oxidify normally. Choose **Import and play here**. Connecting Spotify
+   is optional; **Connect Spotify** is the separate developer-app route.
+2. In **Your Library → Import playlists**, choose **Paste track list or
+   playlist links**. Enter a known `Artist - Title` on its own line, then
+   **Save playlist**. Alternatively use a public or unlisted YouTube playlist
+   link via **Import a YouTube playlist**.
+3. Open the **Imported** playlist and choose **Play**. Confirm that a track
+   starts and can be heard. If a match needs attention, open **Recordings**
+   and review it; do not assume a third-party match is Spotify audio.
+4. Open the queue, try its row actions, and check the resulting order. Note
+   the app version, platform, steps, and whether import and audible playback
+   succeeded; report failures without private data. Quit Oxidify, including
+   its tray process, then discard the scratch profile or VM.
+
+For a **simulated** check instead, use a binary built with the `demo` feature
+and start it with `--demo-local`. It creates a temporary application profile,
+loads a sample imported playlist, and simulates local playback. To retain
+sample playlist changes between runs, add `--demo-local-profile DIR` with a
+scratch directory. It does not establish that a real provider, import, or
+sound output works. Do not run plain `--demo` against a real profile: it does
+not isolate the normal application directories.
 
 ## A few things worth knowing on day one
 

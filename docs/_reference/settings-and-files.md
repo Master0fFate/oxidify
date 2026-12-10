@@ -174,9 +174,16 @@ instead of sharing logs.
 
 ## Demo mode
 
-Builds made with `cargo build --features demo` accept `--demo`, which fills
-the interface with sample data, useful for screenshots, theming, and
-interface work. Demo mode never writes settings.
+Builds made with the `demo` feature accept `--demo`, which fills the
+interface with sample data for screenshots and interface work. Plain
+`--demo` uses the normal application directories even though it does not
+write settings; run it only in an isolated profile or VM, not a real profile.
+
+For an isolated sample imported playlist, use `--demo-local`. It creates a
+temporary application profile and simulates local playback. To retain sample
+playlist changes between runs, pass `--demo-local-profile DIR` with a scratch
+directory; this writes `demo-local-playlists.json` there. It is not a live
+import or audio playback check.
 
 `--demo-page` opens a page, such as `home`, `playlist:pl1`, or `artist:art0`,
 and `--demo-show` adds surfaces on top of it: a comma separated list of
@@ -190,11 +197,11 @@ mixed scripts, missing artwork, and varied durations without fetching artwork.
 The switch is absent from normal builds and does not write settings.
 
 `--demo-shot <PATH>` writes the window to a PNG and exits, which is how the
-screenshots in these pages are made:
+screenshots in these pages are made. Use an isolated profile or VM for
+screenshot runs too:
 
 ```
-cargo run --release --features demo -- \
-  --demo-shot docs/screenshot.png --demo-page playlist:pl1 --demo-show now-playing
+oxidify --demo-local --demo-shot screenshot.png
 ```
 
 The shot is the window's own frame buffer, so it comes out at whatever size
