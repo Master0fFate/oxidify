@@ -49,13 +49,44 @@ pub fn paint_cover_from(
     radius: f32,
     fallback: Icon,
 ) {
+    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, false);
+}
+
+pub fn paint_cover_from_after_failure(
+    ui: &Ui,
+    palette: &Palette,
+    urls: &[Option<&str>],
+    rect: Rect,
+    radius: f32,
+    fallback: Icon,
+) {
+    paint_cover_candidates(ui, palette, urls, rect, radius, fallback, true);
+}
+
+fn paint_cover_candidates(
+    ui: &Ui,
+    palette: &Palette,
+    urls: &[Option<&str>],
+    rect: Rect,
+    radius: f32,
+    fallback: Icon,
+    wait_for_failure: bool,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let corner = CornerRadius::same(radius.min(127.0) as u8);
-    let loaded = urls
-        .iter()
-        .any(|url| url.is_some_and(|url| paint_cover_image(ui, url, rect, corner)));
+    let mut loaded = false;
+    for url in urls.iter().flatten() {
+        match paint_cover_image(ui, url, rect, corner) {
+            Ok(true) => {
+                loaded = true;
+                break;
+            }
+            Ok(false) if wait_for_failure => break,
+            Ok(false) | Err(()) => {}
+        }
+    }
     if !loaded {
         let fill = if palette.dark {
             palette.surface_hover
@@ -73,11 +104,12 @@ pub fn paint_cover_from(
     }
 }
 
-fn paint_cover_image(ui: &Ui, url: &str, rect: Rect, corner: CornerRadius) -> bool {
+fn paint_cover_image(ui: &Ui, url: &str, rect: Rect, corner: CornerRadius) -> Result<bool, ()> {
     let image = egui::Image::new(url).show_loading_spinner(false);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
-    else {
-        return false;
+    let texture = match image.load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => texture,
+        Ok(egui::load::TexturePoll::Pending { .. }) => return Ok(false),
+        Err(_) => return Err(()),
     };
 
     let image_aspect = texture.size.x / texture.size.y;
@@ -95,7 +127,7 @@ fn paint_cover_image(ui: &Ui, url: &str, rect: Rect, corner: CornerRadius) -> bo
         .uv(uv)
         .corner_radius(corner)
         .paint_at(ui, rect);
-    true
+    Ok(true)
 }
 
 /// A soft drop shadow under a cover or card.

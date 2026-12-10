@@ -24,7 +24,12 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let response = panel.show(ui, |ui| {
         let card = super::panel_card(ui, &palette);
         if let Some(tint) = app.now_playing_tint() {
-            let height = card.height().min(TINT_HEIGHT).max(0.0);
+            let height = card.height();
+            let height = if height.is_nan() {
+                TINT_HEIGHT
+            } else {
+                height.clamp(0.0, TINT_HEIGHT)
+            };
             let header = Rect::from_min_size(card.min, vec2(card.width(), height));
             widgets::paint_rounded_gradient(
                 ui,
@@ -145,10 +150,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     // The cover, as wide as the panel.
     let (cover, _) = ui.allocate_exact_size(Vec2::splat(width), Sense::hover());
     widgets::paint_shadow(ui, &palette, cover, 8.0);
-    widgets::paint_cover(
+    widgets::paint_cover_from_after_failure(
         ui,
         &palette,
-        now.art_url.as_deref().or(now.art_small.as_deref()),
+        &[now.art_url.as_deref(), now.art_small.as_deref()],
         cover,
         8.0,
         if now.is_episode {

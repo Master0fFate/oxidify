@@ -170,77 +170,86 @@ fn cover_beside_lyrics(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, span:
 
 fn cover_alone(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, span: Rect) {
     let palette = app.palette;
-    let side = (span.height() - 140.0)
+    let side = (span.height() - COVER_CAPTION - 128.0)
         .min(span.width() * 0.5)
-        .clamp(200.0, 560.0);
-    let column = Rect::from_center_size(span.center(), vec2(side, side + COVER_CAPTION));
+        .clamp(0.0, 560.0);
+    let column = Rect::from_min_size(
+        pos2(
+            span.center().x - side / 2.0,
+            span.top() + (span.height() - side - COVER_CAPTION - 128.0) / 2.0,
+        ),
+        vec2(side, side + COVER_CAPTION),
+    );
     big_cover(app, ui, now, column, Align::Center);
-    let note = Rect::from_min_size(
+    let note = Rect::from_min_max(
         pos2(column.left(), column.bottom() + 8.0),
-        vec2(column.width(), 120.0),
+        pos2(column.right(), span.bottom()),
     );
     let mut note_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(note)
             .layout(Layout::top_down(Align::Center)),
     );
+    note_ui.set_clip_rect(note.intersect(ui.clip_rect()));
     note_ui.spacing_mut().item_spacing.y = 4.0;
-    let ui = &mut note_ui;
-    match &app.lyrics {
-        Loadable::NotLoaded | Loadable::Loading => {
-            if let Some(error) = app.lyrics_playback_error() {
-                theme::text(
-                    ui,
-                    "Lyrics unavailable",
-                    theme::semibold(13.0),
-                    palette.text,
-                );
+    egui::ScrollArea::vertical()
+        .id_salt("lyrics-note-scroll")
+        .max_height(note.height())
+        .show(&mut note_ui, |ui| match &app.lyrics {
+            Loadable::NotLoaded | Loadable::Loading => {
+                if let Some(error) = app.lyrics_playback_error() {
+                    theme::text(
+                        ui,
+                        "Lyrics unavailable",
+                        theme::semibold(13.0),
+                        palette.text,
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(error)
+                                .font(theme::regular(13.0))
+                                .color(palette.secondary),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    theme::text(ui, "Loading…", theme::semibold(13.0), palette.secondary);
+                }
+            }
+            Loadable::Failed(error) => {
+                let message = format!("Couldn't fetch the lyrics: {error}");
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(error)
+                        egui::RichText::new(message)
                             .font(theme::regular(13.0))
                             .color(palette.secondary),
                     )
                     .wrap(),
                 );
-            } else {
-                theme::text(ui, "Loading…", theme::semibold(13.0), palette.secondary);
+                ui.add_space(4.0);
+                if theme::pill_button(ui, &palette, "Try again", false).clicked() {
+                    app.actions.push(Action::RetryLyrics);
+                }
             }
-        }
-        Loadable::Failed(error) => {
-            let message = format!("Couldn't fetch the lyrics: {error}");
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(message)
-                        .font(theme::regular(13.0))
-                        .color(palette.secondary),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-            if theme::pill_button(ui, &palette, "Try again", false).clicked() {
-                app.actions.push(Action::RetryLyrics);
+            Loadable::Loaded(None) => {
+                theme::text(ui, "No lyrics", theme::semibold(13.0), palette.text);
+                theme::text(
+                    ui,
+                    "No lyrics found for this one.",
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
             }
-        }
-        Loadable::Loaded(None) => {
-            theme::text(ui, "No lyrics", theme::semibold(13.0), palette.text);
-            theme::text(
-                ui,
-                "No lyrics found for this one.",
-                theme::regular(13.0),
-                palette.secondary,
-            );
-        }
-        Loadable::Loaded(Some(_)) => {
-            theme::text(ui, "Instrumental", theme::semibold(13.0), palette.text);
-            theme::text(
-                ui,
-                "No words to follow on this one.",
-                theme::regular(13.0),
-                palette.secondary,
-            );
-        }
-    }
+            Loadable::Loaded(Some(_)) => {
+                theme::text(ui, "Instrumental", theme::semibold(13.0), palette.text);
+                theme::text(
+                    ui,
+                    "No words to follow on this one.",
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            }
+        });
 }
 
 fn big_cover(app: &App, ui: &mut egui::Ui, now: &NowPlaying, column: Rect, align: Align) {
@@ -248,10 +257,10 @@ fn big_cover(app: &App, ui: &mut egui::Ui, now: &NowPlaying, column: Rect, align
     let cover = Rect::from_min_size(column.min, vec2(column.width(), column.width()));
     let radius = 10.0;
     widgets::paint_shadow(ui, &palette, cover, radius);
-    widgets::paint_cover(
+    widgets::paint_cover_from_after_failure(
         ui,
         &palette,
-        now.art_url.as_deref().or(now.art_small.as_deref()),
+        &[now.art_url.as_deref(), now.art_small.as_deref()],
         cover,
         radius,
         Icon::Music,
@@ -271,7 +280,7 @@ fn big_cover(app: &App, ui: &mut egui::Ui, now: &NowPlaying, column: Rect, align
         palette.secondary,
     );
     if let Some(source) = &now.source_label {
-        theme::text(&mut text, source, theme::regular(12.5), palette.dim);
+        theme::text(&mut text, source, theme::regular(12.5), palette.secondary);
     }
 }
 
@@ -296,7 +305,27 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
     let lyrics = match &app.lyrics {
         Loadable::NotLoaded | Loadable::Loading => {
             if let Some(error) = app.lyrics_playback_error() {
-                widgets::empty_state(ui, &palette, Icon::Mic, "Lyrics unavailable", error);
+                egui::ScrollArea::vertical()
+                    .id_salt("lyrics-error-scroll")
+                    .show(ui, |ui| {
+                        theme::text(
+                            ui,
+                            "Lyrics unavailable",
+                            theme::semibold(16.0),
+                            palette.text,
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error)
+                                    .font(theme::regular(13.0))
+                                    .color(palette.secondary),
+                            )
+                            .wrap(),
+                        );
+                    });
+            } else if crate::motion::seconds(ui.ctx(), 1.0) == 0.0 {
+                theme::text(ui, "Loading…", theme::regular(13.0), palette.secondary);
             } else {
                 widgets::loading_row(ui, &palette);
             }
@@ -304,19 +333,23 @@ fn contents(app: &mut App, ui: &mut egui::Ui, line_size: f32, centered: bool) {
         }
         Loadable::Failed(error) => {
             let message = format!("Couldn't fetch the lyrics: {error}");
-            ui.add_space(8.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(message)
-                        .font(theme::regular(13.0))
-                        .color(palette.secondary),
-                )
-                .wrap(),
-            );
-            ui.add_space(8.0);
-            if theme::pill_button(ui, &palette, "Try again", false).clicked() {
-                app.actions.push(Action::RetryLyrics);
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("lyrics-error-scroll")
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(message)
+                                .font(theme::regular(13.0))
+                                .color(palette.secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    if theme::pill_button(ui, &palette, "Try again", false).clicked() {
+                        app.actions.push(Action::RetryLyrics);
+                    }
+                });
             return;
         }
         Loadable::Loaded(None) => {
