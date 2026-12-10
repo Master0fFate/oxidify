@@ -97,6 +97,14 @@ struct DetailState {
     refresh: bool,
 }
 
+#[derive(Clone)]
+struct DetailPrefetch {
+    first: usize,
+    last: usize,
+    settled_since: Instant,
+    dispatched: bool,
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Filter {
     NeedsCheck,
@@ -407,6 +415,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
     } else {
         None
     };
+    let art = app.backend.art().clone();
     let actions = &mut app.actions;
 
     ui.horizontal_wrapped(|ui| {
@@ -503,6 +512,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
         }
     } else {
         detail_header(ui, &palette);
+        let prefetch_range = detail_prefetch_range(ui, count);
         widgets::virtual_rows(ui, count, theme::COMPACT_ROW_HEIGHT, |ui, index| {
             detail_row(
                 ui,
@@ -534,6 +544,92 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
                 actions,
             );
         });
+        if let Some((first, last)) = prefetch_range {
+            prefetch_detail_art(ui, &art, playlist, current_art.as_ref(), first, last);
+        } else {
+            ui.data_mut(|data| {
+                data.remove::<DetailPrefetch>(detail_state_id(id).with("art-prefetch"));
+            });
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(state_id, state));
+}
+
+fn detail_prefetch_range(ui: &egui::Ui, count: usize) -> Option<(usize, usize)> {
+    let clip = ui.clip_rect();
+    let start_y = ui.cursor().top();
+    let height = theme::COMPACT_ROW_HEIGHT;
+    let row_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    if clip.bottom() <= start_y
+        || clip.top() >= start_y + count as f32 * height
+        || clip.right() <= row_rect.left()
+        || clip.left() >= row_rect.right()
+        || detail_cells(row_rect).1.width() < COVER_SIZE + 2.0 * COVER_GAP + MIN_TITLE_WIDTH
+    {
+        return None;
+    }
+    let first = (((clip.top() - start_y) / height).floor().max(0.0) as usize).min(count);
+    let last = (((clip.bottom() - start_y) / height).ceil().max(0.0) as usize).min(count);
+    (first < last).then_some((first, last))
+}
+
+fn prefetch_detail_art(
+    ui: &egui::Ui,
+    art: &crate::images::ArtLoader,
+    playlist: &LocalPlaylist,
+    current_art: Option<&(usize, String)>,
+    first: usize,
+    last: usize,
+) {
+    let state_id = detail_state_id(playlist.id).with("art-prefetch");
+    let now = Instant::now();
+    let mut state = ui.data_mut(|data| data.get_temp::<DetailPrefetch>(state_id));
+    if state
+        .as_ref()
+        .is_none_or(|state| state.first != first || state.last != last)
+    {
+        state = Some(DetailPrefetch {
+            first,
+            last,
+            settled_since: now,
+            dispatched: false,
+        });
+    }
+    let mut state = state.expect("prefetch state initialized");
+    let remaining = Duration::from_millis(120).saturating_sub(state.settled_since.elapsed());
+    if !state.dispatched && !remaining.is_zero() {
+        ui.ctx().request_repaint_after(remaining);
+    } else if !state.dispatched {
+        let url_at = |index: usize| {
+            current_art
+                .filter(|(row, _)| *row == index)
+                .map(|(_, url)| url.clone())
+                .or_else(|| {
+                    playlist.tracks[index]
+                        .artwork_ids()
+                        .next()
+                        .and_then(crate::images::youtube_thumbnail_url)
+                })
+        };
+        let mut seen: Vec<String> = (first..last).filter_map(url_at).collect();
+        for offset in 0..2 {
+            for index in [last.checked_add(offset), first.checked_sub(offset + 1)]
+                .into_iter()
+                .flatten()
+                .filter(|index| *index < playlist.tracks.len())
+            {
+                if current_art.is_some_and(|(row, _)| *row == index) {
+                    continue;
+                }
+                if let Some(url) = url_at(index)
+                    && !seen.contains(&url)
+                {
+                    art.prefetch(ui.ctx(), &url);
+                    seen.push(url);
+                }
+            }
+        }
+        state.dispatched = true;
     }
     ui.data_mut(|data| data.insert_temp(state_id, state));
 }
