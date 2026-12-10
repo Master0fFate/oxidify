@@ -1,6 +1,6 @@
 //! Queue and transport state for alternate local playback.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use rand::Rng;
@@ -149,35 +149,45 @@ impl Session {
             .find(|index| !self.manual.contains(index))
             .map(|&index| self.tracks[index].uri.clone());
         let queued = self.queued();
+        let history = self.order[..self.index_in_order].to_vec();
         let mut manual = queued.clone();
+        manual.extend(history.iter().filter(|index| self.manual.contains(index)));
         if let Some(index) = current_index.filter(|index| self.manual.contains(index)) {
             manual.push(index);
         }
         manual.sort_unstable();
         let context_len = tracks.len();
-        let mut excluded = HashSet::new();
-        for &index in self.removed.iter().chain(manual.iter()) {
-            if index >= self.context_len && !self.appended_context.contains(&index) {
-                continue;
-            }
-            let old = &self.tracks[index];
-            let ordinal = self.tracks[..index]
-                .iter()
-                .enumerate()
-                .filter(|(i, track)| {
-                    (*i < self.context_len || self.appended_context.contains(i))
-                        && track.uri == old.uri
-                })
-                .count();
-            if let Some((mapped, _)) = tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, track)| track.uri == old.uri)
-                .nth(ordinal)
-            {
-                excluded.insert(mapped);
-            }
+        let mut new_occurrences: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, track) in tracks.iter().enumerate() {
+            new_occurrences.entry(&track.uri).or_default().push(index);
         }
+        let mut ordinals: HashMap<&str, usize> = HashMap::new();
+        let mapped_context: Vec<Option<usize>> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                if index >= self.context_len && !self.appended_context.contains(&index) {
+                    return None;
+                }
+                let ordinal = ordinals.entry(&track.uri).or_default();
+                let mapped = new_occurrences
+                    .get(track.uri.as_str())
+                    .and_then(|indices| indices.get(*ordinal))
+                    .copied();
+                *ordinal += 1;
+                mapped
+            })
+            .collect();
+        let map_context = |index: usize| mapped_context[index];
+        let excluded: HashSet<usize> = self
+            .removed
+            .iter()
+            .chain(manual.iter())
+            .filter_map(|&index| map_context(index))
+            .collect();
+        let context_history: Vec<Option<usize>> =
+            history.iter().map(|&index| map_context(index)).collect();
         let mut tracks = tracks;
         tracks.extend(manual.iter().map(|&index| self.tracks[index].clone()));
         let mapped = |index| manual.binary_search(&index).ok().map(|i| context_len + i);
@@ -217,6 +227,12 @@ impl Session {
                 .unwrap_or_else(|| offset.min(context_len - 1))
         };
         let queued: Vec<usize> = queued.into_iter().filter_map(mapped).collect();
+        let history: Vec<usize> = history
+            .into_iter()
+            .zip(context_history)
+            .filter_map(|(index, context)| mapped(index).or(context))
+            .filter(|&index| index != current && !excluded.contains(&index))
+            .collect();
         self.tracks = tracks;
         self.context_len = context_len;
         self.appended_context.clear();
@@ -240,6 +256,18 @@ impl Session {
         } else {
             self.rebuild_order(current, &queued);
         }
+        let history_set: HashSet<usize> = history.iter().copied().collect();
+        self.order.retain(|index| !history_set.contains(index));
+        self.index_in_order = self
+            .order
+            .iter()
+            .position(|&index| index == current)
+            .unwrap();
+        self.order.splice(
+            self.index_in_order..self.index_in_order,
+            history.iter().copied(),
+        );
+        self.index_in_order += history.len();
         if self.current().map(|track| track.uri.as_str())
             != current_track.as_ref().map(|track| track.uri.as_str())
         {
