@@ -1,8 +1,12 @@
 # Local-playlist thumbnail run sheet
 
-Status: **protocol only; not run**. There is no fixture server, URL-routing
-hook, automated scroll driver or frame-timestamp collector in this checkout.
-Until those prerequisites exist, every measurement below is **missing**, not
+Status: **fixture runnable; app comparison not run**. The opt-in loopback
+fixture server and its HTTP smoke are available in
+[`thumbnail-fixture.md`](thumbnail-fixture.md); the smoke is not an app
+benchmark. The comparison gates remain closed until offline app routing, a
+truly preserved disposable cache for warm-disk trials, and presented-frame
+evidence are verified. This checkout also lacks an automated scroll driver
+and frame-timestamp collector. App measurements below are **missing**, not
 zero or a pass. Do not compare live Spotify/YouTube traffic or a real profile.
 
 ## Isolation and inputs
@@ -57,6 +61,33 @@ order in each build; never reuse an actual settings directory. Launch with
 playlist. The temporary per-launch app directory means a real warm-disk run
 requires a lab-only cache-directory preservation mechanism (identical for both
 builds); do not call a same-process repeat a warm-disk run.
+
+## Implementation checkpoints
+
+Implement and verify these as independent lab-only pieces before collecting
+comparison trials; retain their source, configuration and receipts with the
+results. Use the same mechanisms in every compared build.
+
+1. Run the existing fixture smoke and retain its manifest and log. Establish
+   the isolated, fail-closed HTTPS route described above, then demonstrate that
+   the app reaches the fixture with certificate validation enabled and that
+   an unexpected destination fails. A direct HTTP smoke is not this check.
+2. Provide an explicitly disposable artwork-cache location that survives a
+   process restart, without changing the normal profile. Record its resolved
+   path, prepopulation and restart evidence; verify cache hits and absence of
+   fixture requests for the successful IDs in the warm-disk condition.
+3. Build a repeatable input/viewport recorder and a lossless capture or OS trace
+   with validated presentation timestamps. Record actual row entry and exit,
+   input and present times, clock mapping, capture drops and geometry. Verify
+   image identity against the manifest and mark unresolved occurrences censored.
+4. Add opt-in admission instrumentation for URL identity and monotonic time;
+   fixture request logs alone cannot establish admission timing. Preserve raw
+   events, then implement the per-trial aggregation and paired comparisons
+   below, rejecting trials with missing required evidence rather than filling
+   gaps with zeroes.
+
+If a checkpoint cannot be verified, report the affected condition or gate as
+unmeasured; do not bypass isolation or infer presentation from server logs.
 
 ## Measurement procedure
 

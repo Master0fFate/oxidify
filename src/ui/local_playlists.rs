@@ -101,6 +101,8 @@ struct DetailState {
 struct DetailPrefetch {
     first: usize,
     last: usize,
+    viewport: egui::ViewportId,
+    last_pass: u64,
     settled_since: Instant,
     dispatched: bool,
 }
@@ -583,19 +585,26 @@ fn prefetch_detail_art(
 ) {
     let state_id = detail_state_id(playlist.id).with("art-prefetch");
     let now = Instant::now();
+    let viewport = ui.ctx().viewport_id();
+    let pass = ui.ctx().cumulative_pass_nr();
     let mut state = ui.data_mut(|data| data.get_temp::<DetailPrefetch>(state_id));
-    if state
-        .as_ref()
-        .is_none_or(|state| state.first != first || state.last != last)
-    {
+    if state.as_ref().is_none_or(|state| {
+        state.first != first
+            || state.last != last
+            || state.viewport != viewport
+            || (pass != state.last_pass && pass.checked_sub(state.last_pass) != Some(1))
+    }) {
         state = Some(DetailPrefetch {
             first,
             last,
+            viewport,
+            last_pass: pass,
             settled_since: now,
             dispatched: false,
         });
     }
     let mut state = state.expect("prefetch state initialized");
+    state.last_pass = pass;
     let remaining = Duration::from_millis(120).saturating_sub(state.settled_since.elapsed());
     if !state.dispatched && !remaining.is_zero() {
         ui.ctx().request_repaint_after(remaining);
