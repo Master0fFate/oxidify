@@ -337,8 +337,10 @@ Connect device, does not use Spirc, and does not run at the same time as
 librespot. It resolves Spotify track metadata to a third-party match. Native
 YouTube and optional Piped searches share one async HTTP client; the existing
 match score ranks their candidates together. By default, **Performance**
-selects the highest-ranked compatible direct HTTP audio from yt-dlp, racing
-Piped if configured. **Quality** prefers yt-dlp's
+prefers compatible 40–96 kbps direct HTTP audio from yt-dlp, racing Piped
+for URLs if configured. A failed startup URL can fall back to another
+format of the same recording before a single fresh lookup or another provider.
+**Quality** prefers yt-dlp's
 [`bestaudio`](https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#format-selection)
 choice and uses the next highest-ranked compatible direct audio if that
 choice cannot play, for example when it is a surround mix. It starts only
@@ -355,8 +357,8 @@ See [MP4 fragmentation](https://ffmpeg.org/ffmpeg-formats.html#Fragmentation),
 [Symphonia's AAC decoder](https://docs.rs/symphonia-codec-aac/0.5.5/src/symphonia_codec_aac/aac/mod.rs.html#456-458),
 and the [WebM Opus decoder](https://docs.rs/symphonia-opus/0.1.3/symphonia_opus/).
 Performance starts from headers and initial packets; with a late M4A `moov`
-it can use a compact metadata range, or fall back to the full download if
-that is unavailable. WebM/Opus seeks reopen the stream and decode forward
+it can use a compact metadata range. If no format can start progressively,
+Quality mode can play files that need a full download. WebM/Opus seeks reopen the stream and decode forward
 from the beginning. rusty_ytdl is search-only. If the UI already has title and artist,
 a track click does not wait on Spotify `/tracks/{id}`. A miss can skip to the
 next track if you enable that setting. Loading a playlist preserves newer

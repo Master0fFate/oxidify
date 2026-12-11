@@ -34,6 +34,7 @@ pub struct FetchPolicy {
     pub transient_retries: u32,
     pub max_refresh: u32,
     pub count_refresh_time_in_backoff: bool,
+    pub progressive_start: bool,
 }
 
 impl FetchPolicy {
@@ -47,6 +48,7 @@ impl FetchPolicy {
             transient_retries: 8,
             max_refresh: 6,
             count_refresh_time_in_backoff: false,
+            progressive_start: false,
         }
     }
 
@@ -61,11 +63,12 @@ impl FetchPolicy {
             transient_retries: 6,
             max_refresh: 4,
             count_refresh_time_in_backoff: false,
+            progressive_start: false,
         }
     }
 }
 
-enum FetchErr {
+pub(super) enum FetchErr {
     Cancelled,
     Permanent(String),
     Transient(String, Option<Duration>),
@@ -73,7 +76,7 @@ enum FetchErr {
 }
 
 impl FetchErr {
-    fn into_string(self) -> String {
+    pub(super) fn into_string(self) -> String {
         match self {
             Self::Cancelled => "cancelled".into(),
             Self::Permanent(message) | Self::Transient(message, _) => message,
@@ -88,6 +91,10 @@ fn permanent(message: impl Into<String>) -> FetchErr {
 
 fn transient(message: impl Into<String>) -> FetchErr {
     FetchErr::Transient(message.into(), None)
+}
+
+fn needs_full_download() -> FetchErr {
+    permanent("Matched audio needs a full download. Try Quality mode.")
 }
 
 pub fn header_allowed(name: &str) -> bool {
@@ -175,6 +182,28 @@ impl PrefixBuf {
         self.ready
     }
 
+    fn check_progressive(&self, buffer: &SharedAudio, policy: FetchPolicy) -> Result<(), FetchErr> {
+        if !policy.progressive_start || self.ready {
+            return Ok(());
+        }
+        match probe::inspect(&self.data) {
+            probe::Inspect::Invalid => Err(permanent("Matched audio is not a playable format.")),
+            probe::Inspect::MoovAtEnd
+                if !buffer.is_random_access()
+                    || self.tail_scanned
+                    || buffer
+                        .content_length()
+                        .is_none_or(|total| probe::tail_prefetch(&self.data, total).is_none()) =>
+            {
+                Err(needs_full_download())
+            }
+            probe::Inspect::NeedMore if self.data.len() as u64 >= INITIAL_PREFIX => {
+                Err(needs_full_download())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn note(&mut self, offset: u64, chunk: &[u8]) {
         let max = INITIAL_PREFIX as usize;
         if self.data.len() >= max || chunk.is_empty() {
@@ -235,6 +264,7 @@ pub async fn fetch_media(
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_with(
     http: &reqwest::Client,
@@ -271,10 +301,11 @@ struct FetchCtx<'a> {
     last_filled: u64,
     no_progress: u32,
     failures: u32,
+    published: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fetch_inner(
+pub(super) async fn fetch_inner(
     http: &reqwest::Client,
     url: String,
     headers: Vec<(String, String)>,
@@ -302,6 +333,7 @@ async fn fetch_inner(
         last_filled: 0,
         no_progress: 0,
         failures: 0,
+        published: false,
     };
     loop {
         if ctx.buffer.is_cancelled() {
@@ -353,7 +385,7 @@ async fn fetch_inner(
                         ctx.retry_incomplete().await?;
                     }
                     Ok(StreamDone::Retarget) => continue,
-                    Err(error) => ctx.on_request_err(error).await?,
+                    Err(error) => ctx.on_request_err(error, prefix.ready).await?,
                 }
             }
             Ok(Outcome::Partial {
@@ -391,7 +423,8 @@ async fn fetch_inner(
                     }
                     Ok(_) => {}
                     Err(FetchErr::Transient(message, retry_after)) => {
-                        ctx.retry_transient(message, retry_after).await?;
+                        ctx.on_request_err(FetchErr::Transient(message, retry_after), prefix.ready)
+                            .await?;
                         if ctx.buffer.filled_bytes() > 0 && ctx.buffer.is_random_access() {
                             if ctx.buffer.is_cancelled() {
                                 return Err(FetchErr::Cancelled);
@@ -402,7 +435,7 @@ async fn fetch_inner(
                         continue;
                     }
                     Err(error) => {
-                        ctx.on_request_err(error).await?;
+                        ctx.on_request_err(error, prefix.ready).await?;
                         continue;
                     }
                 }
@@ -424,7 +457,7 @@ async fn fetch_inner(
                 }
                 return range_followup(&mut ctx, prefix, on_ready).await;
             }
-            Err(error) => ctx.on_request_err(error).await?,
+            Err(error) => ctx.on_request_err(error, false).await?,
         }
     }
 }
@@ -490,7 +523,14 @@ impl FetchCtx<'_> {
         self.wait_backoff(retry_after, Duration::ZERO).await
     }
 
-    async fn on_request_err(&mut self, error: FetchErr) -> Result<(), FetchErr> {
+    async fn on_request_err(&mut self, error: FetchErr, ready: bool) -> Result<(), FetchErr> {
+        self.published |= ready;
+        if self.policy.progressive_start
+            && !self.published
+            && matches!(error, FetchErr::Expired | FetchErr::Transient(_, None))
+        {
+            return Err(error);
+        }
         match error {
             FetchErr::Cancelled => Err(FetchErr::Cancelled),
             FetchErr::Permanent(message) => Err(FetchErr::Permanent(message)),
@@ -670,6 +710,7 @@ async fn range_followup(
             return Ok(());
         }
         maybe_ready(ctx.buffer, &mut prefix, on_ready);
+        prefix.check_progressive(ctx.buffer, ctx.policy)?;
         let Some(total) = ctx.buffer.content_length() else {
             return Err(permanent("Couldn't fetch matched audio."));
         };
@@ -705,6 +746,12 @@ async fn range_followup(
         {
             Ok(Outcome::Aborted) => continue,
             Ok(Outcome::Sequential(response)) => {
+                if ctx.policy.progressive_start
+                    && !prefix.ready
+                    && probe::inspect(&prefix.data) == probe::Inspect::MoovAtEnd
+                {
+                    return Err(needs_full_download());
+                }
                 match stream_from_zero(
                     response,
                     ctx.buffer,
@@ -718,7 +765,7 @@ async fn range_followup(
                     Ok(_) => {
                         ctx.note_progress();
                     }
-                    Err(error) => ctx.on_request_err(error).await?,
+                    Err(error) => ctx.on_request_err(error, prefix.ready).await?,
                 }
             }
             Ok(Outcome::Partial {
@@ -752,10 +799,10 @@ async fn range_followup(
                         ctx.note_progress();
                     }
                     Ok(StreamDone::Incomplete) => ctx.retry_incomplete().await?,
-                    Err(error) => ctx.on_request_err(error).await?,
+                    Err(error) => ctx.on_request_err(error, prefix.ready).await?,
                 }
             }
-            Err(error) => ctx.on_request_err(error).await?,
+            Err(error) => ctx.on_request_err(error, prefix.ready).await?,
         }
     }
 }
@@ -912,7 +959,8 @@ async fn request_range(
                 .headers()
                 .get(RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after),
+                .and_then(parse_retry_after)
+                .or_else(|| policy.progressive_start.then_some(Duration::ZERO)),
         )),
         StatusCode::REQUEST_TIMEOUT
         | StatusCode::SERVICE_UNAVAILABLE
@@ -1066,6 +1114,7 @@ async fn stream_from_zero(
         offset = offset.saturating_add(chunk.len() as u64);
         if let Some(prefix) = prefix.as_mut() {
             maybe_ready(buffer, prefix, on_ready);
+            prefix.check_progressive(buffer, policy)?;
         }
         if buffer.is_cancelled() {
             return Err(FetchErr::Cancelled);
@@ -1125,6 +1174,7 @@ async fn stream_range(
         offset = offset.saturating_add(chunk.len() as u64);
         if let Some(prefix) = prefix.as_mut() {
             maybe_ready(buffer, prefix, on_ready);
+            prefix.check_progressive(buffer, policy)?;
         }
         if buffer.is_cancelled() {
             return Err(FetchErr::Cancelled);

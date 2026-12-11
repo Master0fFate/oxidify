@@ -320,10 +320,11 @@ the race early and cancels slower providers.
 Native asynchronous Rust HTTP is used for YouTube **search**. The **Alternate
 playback mode** in Settings offers:
 
-- **Performance** (default): choose the highest-ranked compatible direct
-  audio from yt-dlp, racing Piped if configured. Start local decoding from
-  the original stream as soon as the container and initial packets allow.
-  A compatible file that cannot stream may wait for its full download.
+- **Performance** (default): prefer compatible direct audio at 40–96 kbps
+  from yt-dlp, racing Piped for URLs if configured. Start decoding from the
+  first playable part while the rest streams. If a format cannot start
+  progressively, try another format of the same recording instead of
+  waiting for the full file.
 - **Quality**: use yt-dlp's `bestaudio` selection when supported, otherwise
   use its highest-ranked compatible direct audio. Always wait for the full
   download before playback.
@@ -380,8 +381,9 @@ fixed time buffer. The player bar follows the matched recording's own length, wh
 is rarely exactly Spotify's, so the position and seeking follow what is
 actually playing.
 An M4A file with its `moov` atom at the end can start early when a compact
-metadata range arrives ahead of the media. If the server ignores ranges or
-the metadata cannot be fetched separately, it waits for the full download.
+metadata range arrives ahead of the media. If the metadata cannot be
+fetched separately and no progressive format is available, use Quality to
+wait for the full download.
 Seeking in WebM/Opus reopens the stream and decodes forward to the target;
 seeks past the downloaded audio may take longer.
 Network stalls and transient HTTP errors retry with bounded backoff and

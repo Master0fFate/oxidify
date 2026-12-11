@@ -1,6 +1,6 @@
 //! Alternate local engine: resolve, fetch, decode, and drive the session.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,13 +14,14 @@ use super::AlternateConfig;
 use super::audio::{AudioOutput, OutputStatus, RodioOutput, volume_f32};
 use super::buffer::SharedAudio;
 use super::decode::{DecodeHandle, FormatHint, PcmProbe, PcmSource, spawn_decoder};
-use super::fetch::{self, FetchPolicy};
+use super::fetch::{self, FetchErr, FetchPolicy};
 use super::hydrate::{
     MAX_TRACKS, autoplay_tracks, expand_load, known_queue, offset_index, seed_queue,
 };
 use super::matching::{TrackQuery, rank_candidates};
-use super::provider::{MediaLookup, Resolver};
+use super::provider::{MediaLookup, Resolver, StreamLookup};
 use super::session::{Advance, Session};
+use super::streams::{AudioStream, performance_streams};
 use crate::api::ApiClient;
 use crate::player::{
     EngineEvent, LoadSpec, LocalTrack, Notify, Playback, PlayerCommand, RepeatMode,
@@ -29,6 +30,7 @@ use crate::util::uri_kind;
 
 const TICK: Duration = Duration::from_millis(50);
 const MAX_MISS_SKIPS: u32 = 16;
+const STARTUP_FORMATS_PER_LOOKUP: usize = 4;
 const SEEK_MATERIAL_MS: u32 = 50;
 const DEVICE_BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const DEVICE_BACKOFF_CAP: Duration = Duration::from_secs(8);
@@ -1968,98 +1970,174 @@ async fn resolve_and_stream(
         });
         return;
     }
-    let Some(stream) = resolved.selected() else {
+    let job = StreamJob {
+        lookup,
+        http,
+        track,
+        video_id: &video_id,
+        token,
+        tx,
+        started,
+        progressive: config.playback_mode == crate::settings::AlternatePlaybackMode::Performance,
+    };
+    let result = if job.progressive {
+        job.performance(resolved).await
+    } else if let Some(stream) = resolved.selected() {
+        job.play(stream, resolved.provider.label())
+            .await
+            .map_err(|(_, error)| error)
+    } else {
+        Err(no_audio())
+    };
+    if let Err(error) = result
+        && !matches!(error, FetchErr::Cancelled)
+    {
         lookup.forget(&query, &video_id);
-        let error = "No compatible direct audio available for this recording.";
-        let error = if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str())
-        {
-            chosen_recording_error(error)
-        } else {
-            error.into()
-        };
+        let error = error.into_string();
         send(Job::TransportFailed {
             token,
             uri: track.uri.clone(),
-            error,
+            error: if track.selected_direct && track.video_id.as_deref() == Some(video_id.as_str())
+            {
+                chosen_recording_error(&error)
+            } else {
+                error
+            },
         });
-        return;
-    };
-    let label = resolved.provider.label();
-    let hint = FormatHint::from_labels(
-        stream.format.as_deref(),
-        stream.mime.as_deref(),
-        Some(stream.url.as_str()),
-    );
-    let buffer = match SharedAudio::new(None) {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            send(Job::TransportFailed {
-                token,
-                uri: track.uri.clone(),
-                error,
-            });
-            return;
+    }
+}
+
+fn no_audio() -> FetchErr {
+    FetchErr::Permanent("No compatible direct audio available for this recording.".into())
+}
+
+struct StreamJob<'a> {
+    lookup: &'a dyn MediaLookup,
+    http: &'a reqwest::Client,
+    track: &'a LocalTrack,
+    video_id: &'a str,
+    token: u64,
+    tx: &'a mpsc::UnboundedSender<Internal>,
+    started: Instant,
+    progressive: bool,
+}
+
+impl StreamJob<'_> {
+    async fn performance(&self, mut resolved: StreamLookup) -> Result<(), FetchErr> {
+        let mut tried = HashSet::new();
+        let mut last_error = no_audio();
+        for allow_fallback in [true, false] {
+            let mut renew = false;
+            let streams = performance_streams(&resolved.streams)
+                .into_iter()
+                .filter(|stream| tried.insert(stream.url.clone()))
+                .take(STARTUP_FORMATS_PER_LOOKUP);
+            for stream in streams {
+                match self.play(stream, resolved.provider.label()).await {
+                    Ok(()) => return Ok(()),
+                    Err((true, error) | (false, error @ FetchErr::Cancelled)) => return Err(error),
+                    Err((false, error)) => {
+                        renew |= matches!(error, FetchErr::Expired);
+                        last_error = error;
+                    }
+                }
+            }
+            if !allow_fallback {
+                break;
+            }
+            match self
+                .lookup
+                .startup_fallback(self.video_id, resolved.provider, renew)
+                .await
+            {
+                Ok(Some(fallback)) => resolved = fallback,
+                Ok(None) => break,
+                Err(error) => {
+                    log::debug!("alternate startup fallback did not resolve: {error}");
+                    break;
+                }
+            }
         }
-    };
-    let mut ready_sent = false;
-    let wait_for_download = config.playback_mode == crate::settings::AlternatePlaybackMode::Quality;
-    let mut on_ready = {
-        let buffer = buffer.clone();
-        let uri = track.uri.clone();
-        let label = label.to_string();
-        let video_id = video_id.clone();
-        let hint = hint.clone();
-        let tx = tx.clone();
-        move || {
-            if ready_sent || (wait_for_download && !buffer.is_closed()) {
+        Err(last_error)
+    }
+
+    async fn play(&self, stream: &AudioStream, label: &str) -> Result<(), (bool, FetchErr)> {
+        let hint = FormatHint::from_labels(
+            stream.format.as_deref(),
+            stream.mime.as_deref(),
+            Some(stream.url.as_str()),
+        );
+        let buffer = SharedAudio::new(None).map_err(|error| (true, FetchErr::Permanent(error)))?;
+        let mut ready_sent = false;
+        let mut on_ready = || {
+            if ready_sent || (!self.progressive && !buffer.is_closed()) {
                 return;
             }
             ready_sent = true;
             log::debug!(
                 "alternate audio ready in {} ms ({} bytes received)",
-                started.elapsed().as_millis(),
+                self.started.elapsed().as_millis(),
                 buffer.filled_bytes()
             );
-            let _ = tx.send(Internal::Job(Job::Ready {
-                token,
-                uri: uri.clone(),
-                buffer: buffer.clone(),
-                label: label.clone(),
-                video_id: video_id.clone(),
-                hint: hint.clone(),
-            }));
-        }
-    };
-    let result = if let Some(script) = lookup.scripted_body() {
-        fetch::fetch_scripted(&buffer, script, &mut on_ready).await
-    } else {
-        fetch::fetch_with(
-            http,
-            stream.url.clone(),
-            stream.http_headers.clone(),
-            &buffer,
-            &mut on_ready,
-            FetchPolicy {
-                count_refresh_time_in_backoff: !wait_for_download,
-                ..FetchPolicy::production()
-            },
-            Some(lookup),
-            Some(video_id.as_str()),
-            Some(&hint),
-        )
-        .await
-    };
-    match result {
-        Ok(()) => on_ready(),
-        Err(error) if error == "cancelled" => {}
-        Err(error) => {
-            buffer.fail(error.clone());
-            lookup.forget(&query, &video_id);
-            send(Job::TransportFailed {
-                token,
-                uri: track.uri.clone(),
-                error,
-            });
+            if self
+                .tx
+                .send(Internal::Job(Job::Ready {
+                    token: self.token,
+                    uri: self.track.uri.clone(),
+                    buffer: buffer.clone(),
+                    label: label.to_string(),
+                    video_id: self.video_id.to_string(),
+                    hint: hint.clone(),
+                }))
+                .is_err()
+            {
+                buffer.cancel();
+            }
+        };
+        let result = if let Some(script) = self.lookup.scripted_body() {
+            fetch::fetch_scripted(&buffer, script, &mut on_ready)
+                .await
+                .map_err(|error| {
+                    if error == "cancelled" {
+                        FetchErr::Cancelled
+                    } else {
+                        FetchErr::Permanent(error)
+                    }
+                })
+        } else {
+            fetch::fetch_inner(
+                self.http,
+                stream.url.clone(),
+                stream.http_headers.clone(),
+                &buffer,
+                &mut on_ready,
+                FetchPolicy {
+                    count_refresh_time_in_backoff: self.progressive,
+                    progressive_start: self.progressive,
+                    ..FetchPolicy::production()
+                },
+                Some(self.lookup),
+                Some(self.video_id),
+                Some(&hint),
+            )
+            .await
+        };
+        match result {
+            Ok(()) => {
+                on_ready();
+                Ok(())
+            }
+            Err(error) => {
+                if ready_sent && !matches!(error, FetchErr::Cancelled) {
+                    buffer.fail(match &error {
+                        FetchErr::Permanent(message) | FetchErr::Transient(message, _) => {
+                            message.clone()
+                        }
+                        _ => "Matched audio host refused the request.".into(),
+                    });
+                }
+                Err((ready_sent, error))
+            }
         }
     }
 }

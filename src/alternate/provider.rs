@@ -97,6 +97,15 @@ pub trait MediaLookup: Send + Sync {
         self.streams(id)
     }
 
+    fn startup_fallback(
+        &self,
+        _id: &str,
+        _previous: ProviderKind,
+        _renew: bool,
+    ) -> LookupFuture<Result<Option<StreamLookup>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn canned_audio(&self) -> Option<Vec<u8>> {
         None
     }
@@ -645,16 +654,43 @@ impl Resolver {
     }
 
     async fn resolve_streams(&self, id: &str) -> Result<StreamLookup> {
-        let resolved = self.resolve_youtube(id).await?;
+        let resolved = self.resolve_youtube(id, None).await?;
         self.remember_streams(id, &resolved);
         Ok(resolved)
     }
 
-    async fn resolve_youtube(&self, id: &str) -> Result<StreamLookup> {
+    async fn startup_fallback(
+        &self,
+        id: &str,
+        previous: ProviderKind,
+        renew: bool,
+    ) -> Result<Option<StreamLookup>> {
+        let alternate = match previous {
+            ProviderKind::Piped => self.ytdlp.is_some(),
+            ProviderKind::YtDlpYoutube => self.piped.is_some(),
+            ProviderKind::NativeYoutube => self.ytdlp.is_some() || self.piped.is_some(),
+        };
+        if alternate {
+            let resolved = self.resolve_youtube(id, Some(previous)).await?;
+            self.remember_streams(id, &resolved);
+            Ok(Some(resolved))
+        } else if renew {
+            self.refresh_streams(id).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn resolve_youtube(
+        &self,
+        id: &str,
+        exclude: Option<ProviderKind>,
+    ) -> Result<StreamLookup> {
         // rusty_ytdl lists AAC itag 140 but leaves the URL empty. Asking it
         // for streams only delays Piped / yt-dlp, which can decrypt the URL.
         let mut tasks: JoinSet<(ProviderKind, Result<Vec<AudioStream>, String>)> = JoinSet::new();
         if self.playback_mode == AlternatePlaybackMode::Performance
+            && exclude != Some(ProviderKind::Piped)
             && let Some(piped) = self.piped.clone()
         {
             let id = id.to_string();
@@ -666,7 +702,9 @@ impl Resolver {
                 (ProviderKind::Piped, result)
             });
         }
-        if let Some(ytdlp) = self.ytdlp.clone() {
+        if exclude != Some(ProviderKind::YtDlpYoutube)
+            && let Some(ytdlp) = self.ytdlp.clone()
+        {
             let id = id.to_string();
             tasks.spawn(async move {
                 let result = tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.streams(&id))
@@ -741,6 +779,21 @@ impl MediaLookup for Resolver {
         let id = id.to_string();
         Box::pin(async move {
             Resolver::refresh_streams(&this, &id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn startup_fallback(
+        &self,
+        id: &str,
+        previous: ProviderKind,
+        renew: bool,
+    ) -> LookupFuture<Result<Option<StreamLookup>, String>> {
+        let this = self.clone();
+        let id = id.to_string();
+        Box::pin(async move {
+            Resolver::startup_fallback(&this, &id, previous, renew)
                 .await
                 .map_err(|error| error.to_string())
         })

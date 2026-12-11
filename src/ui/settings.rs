@@ -431,7 +431,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &query,
                     &palette,
                     "Alternate playback mode",
-                    "Performance plays as soon as the format allows, without conversion. Quality downloads the best audio yt-dlp offers that Oxidify can play, and waits for the full track.",
+                    "Performance prefers lower-bitrate audio and plays while it streams. Quality downloads the best compatible audio yt-dlp offers and waits for the full track.",
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;

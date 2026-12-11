@@ -54,6 +54,30 @@ pub fn select_audio_stream(streams: &[AudioStream]) -> Option<&AudioStream> {
         .map(|(_, index)| &streams[index])
 }
 
+pub(super) fn performance_streams(streams: &[AudioStream]) -> Vec<&AudioStream> {
+    let mut ranked: Vec<_> = streams
+        .iter()
+        .filter(|stream| is_playable_audio(stream))
+        .collect();
+    ranked.sort_by_key(|stream| {
+        let bitrate = stream.bitrate.filter(|&value| value > 0);
+        let (tier, distance) = match bitrate {
+            Some(value @ 40_000..=96_000) => (0, 96_000 - value),
+            Some(value) if value > 96_000 => (1, value - 96_000),
+            Some(value) => (2, 40_000 - value),
+            None => (3, 0),
+        };
+        let family = match family(stream) {
+            Some(Family::Opus) => 0,
+            Some(Family::Aac) => 1,
+            Some(Family::Mp3) => 2,
+            _ => 3,
+        };
+        (family == 3, tier, distance, family)
+    });
+    ranked
+}
+
 pub(super) fn is_playable_audio(stream: &AudioStream) -> bool {
     if stream.url.is_empty() || stream.video_only {
         return false;
