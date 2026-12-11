@@ -991,6 +991,7 @@ impl ApiClient {
             page_size,
             max_tracks,
             None,
+            false,
         )
         .await
         .map(|(tracks, _)| tracks)
@@ -1001,6 +1002,7 @@ impl ApiClient {
         id: &str,
         page_size: u32,
         max_tracks: usize,
+        require_track_rows: bool,
     ) -> Result<ImportedPlaylist> {
         if !crate::local_playlists::valid_spotify_id(id) {
             return Err(ApiError::InvalidPlaylistId);
@@ -1026,6 +1028,7 @@ impl ApiClient {
                 page_size,
                 max_tracks,
                 Some(total),
+                require_track_rows,
             )
             .await?;
         let after = self.playlist_import_metadata(id).await?;
@@ -1071,8 +1074,8 @@ impl ApiClient {
         page_size: u32,
         max_tracks: usize,
         expected_total: Option<u32>,
+        require_track_rows: bool,
     ) -> Result<(Vec<Track>, usize)> {
-        let strict = expected_total.is_some();
         let mut offset = 0;
         let mut tracks = Vec::new();
         let mut total = expected_total;
@@ -1090,7 +1093,7 @@ impl ApiClient {
             let has_more = page.next.is_some();
             if page.offset != offset
                 || page.limit == 0
-                || (strict && page.limit > page_size)
+                || (expected_total.is_some() && page.limit > page_size)
                 || count != remaining.min(page.limit)
                 || has_more != (count < remaining)
             {
@@ -1107,10 +1110,10 @@ impl ApiClient {
                 let track = match playable {
                     Some(PlayableItem::Track(track)) if !track.is_local => track,
                     Some(_) => continue,
-                    None if strict => return Err(invalid_playlist_import_row()),
+                    None if require_track_rows => return Err(invalid_playlist_import_row()),
                     None => continue,
                 };
-                if strict && !valid_playlist_import_track(&track) {
+                if require_track_rows && !valid_playlist_import_track(&track) {
                     return Err(invalid_playlist_import_row());
                 }
                 if track.name.trim().is_empty() {

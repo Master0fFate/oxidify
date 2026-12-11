@@ -126,6 +126,7 @@ pub enum ApiRequest {
         id: String,
         request: u64,
         by_link: bool,
+        artwork_only: bool,
     },
     /// A slice of a playlist read only for who added its songs; the rows
     /// on screen stay untouched.
@@ -4026,10 +4027,16 @@ async fn handle(
             id,
             request,
             by_link,
+            artwork_only,
         } => {
             let max_tracks = crate::local_playlists::MAX_TRACKS;
-            let result = if by_link {
-                routed!(playlist_import_by_id(&id, PLAYLIST_PAGE_SIZE, max_tracks))
+            let result = if by_link || artwork_only {
+                routed!(playlist_import_by_id(
+                    &id,
+                    PLAYLIST_PAGE_SIZE,
+                    max_tracks,
+                    !artwork_only
+                ))
             } else {
                 routed!(playlist_import_tracks(&id, PLAYLIST_PAGE_SIZE, max_tracks)).map(|tracks| {
                     crate::web_player::ImportedPlaylist {

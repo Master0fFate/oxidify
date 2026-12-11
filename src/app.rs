@@ -3537,7 +3537,8 @@ impl App {
             self.backend.api(ApiRequest::ImportSpotifyPlaylist {
                 id,
                 request,
-                by_link: by_link || import.artwork_only,
+                by_link,
+                artwork_only: import.artwork_only,
             });
         }
         self.spotify_playlist_import = Some(import);
@@ -3632,9 +3633,23 @@ impl App {
                     if playlist.spotify_source.as_ref() != Some(&import.source) {
                         return;
                     }
+                    let previous_art: Vec<_> = playlist
+                        .tracks
+                        .iter()
+                        .map(|track| track.spotify_art.clone())
+                        .collect();
                     let updated = playlist.merge_spotify_art(&imported.tracks);
                     if updated > 0 {
-                        self.write_local_playlists();
+                        if !self.save_local_playlists() {
+                            for (track, art) in self.settings.local_playlists[index]
+                                .tracks
+                                .iter_mut()
+                                .zip(previous_art)
+                            {
+                                track.spotify_art = art;
+                            }
+                            return;
+                        }
                         self.toast(format!("Updated artwork for {updated} songs. For missing artwork, try Recordings → Find matches."));
                     } else {
                         self.toast("No new Spotify artwork. Try Recordings → Find matches.");
@@ -3726,6 +3741,10 @@ impl App {
 
     fn write_local_playlists(&mut self) -> bool {
         self.local_playlist_tracks_revision = self.local_playlist_tracks_revision.wrapping_add(1);
+        self.save_local_playlists()
+    }
+
+    fn save_local_playlists(&mut self) -> bool {
         if self.offline {
             return true;
         }
@@ -7354,7 +7373,7 @@ impl App {
     pub(crate) fn local_playlist_refreshing(&self, id: u64) -> bool {
         self.spotify_playlist_import
             .as_ref()
-            .is_some_and(|import| import.replace == Some(id))
+            .is_some_and(|import| import.replace == Some(id) && !import.artwork_only)
     }
 
     fn queue_local_playlist(&mut self, id: u64) {
@@ -8353,12 +8372,15 @@ impl App {
                     );
                     return;
                 }
-                if !self
-                    .settings
-                    .local_playlists
-                    .iter()
-                    .any(|list| list.id == check.playlist && list.tracks == check.original_tracks)
-                {
+                if !self.settings.local_playlists.iter().any(|list| {
+                    list.id == check.playlist
+                        && list.tracks.len() == check.original_tracks.len()
+                        && list
+                            .tracks
+                            .iter()
+                            .zip(&check.original_tracks)
+                            .all(|(track, original)| track.same_except_spotify_art(original))
+                }) {
                     self.direct_recording_check.as_mut().unwrap().result = Some(Err(
                         "The playlist changed. Reopen the song and check the link again.".into(),
                     ));

@@ -549,6 +549,15 @@ pub(crate) fn ambiguous_title_matches(tracks: &[LocalPlaylistTrack]) -> HashSet<
 }
 
 impl LocalPlaylistTrack {
+    pub(crate) fn same_except_spotify_art(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.artist == other.artist
+            && self.spotify_id == other.spotify_id
+            && self.duration_ms == other.duration_ms
+            && self.selected == other.selected
+            && self.selected_direct == other.selected_direct
+            && self.played_cover == other.played_cover
+    }
     pub(crate) fn recording_query(&self) -> TrackQuery {
         TrackQuery {
             title: self.title.trim().to_owned(),
