@@ -267,8 +267,8 @@ playlist again and adds available artwork to matching local Spotify track IDs.
 It doesn't replace existing matches, change song order or remove local edits.
 It also retries failed thumbnails. If Spotify doesn't supply artwork, or the
 source can't be read, use **Recordings → Find matches** to look for recordings
-and their thumbnails; review uncertain results in **Recordings**. For other
-local playlists, **Refresh artwork** can also start the normal match search.
+and their thumbnails; review uncertain results in **Recordings**. **Refresh
+artwork** does not search for recordings.
 
 Choose **Refresh from Spotify** (under **More**) to update an imported
 playlist while connected through the same account's Spotify developer app or

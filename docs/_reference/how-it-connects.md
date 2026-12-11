@@ -195,8 +195,9 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   retries failed images and, when Spotify artwork is missing or an image failed,
   can read the source playlist again through the same signed-in account. It updates
   artwork by Spotify track ID without replacing local edits, order or recordings.
-  When that route is unavailable, the normal match search can supply recording
-  thumbnails for unmatched songs.
+  Spotify artwork requests stay on approved HTTPS CDN hosts, including on redirects.
+  **Refresh artwork** does not search for recordings. **Find matches** can supply
+  recording thumbnails when Spotify artwork is unavailable.
   Alternate local audio,
   selected for Free or unconfirmed accounts and available in Settings, uses a
   native YouTube resolver and can also contact the Piped endpoint you chose.

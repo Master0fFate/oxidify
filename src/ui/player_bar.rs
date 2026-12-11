@@ -334,6 +334,8 @@ fn recovery_reason(error: &str) -> &'static str {
         "No confident recording match was found."
     } else if error == "No compatible direct audio available for this recording." {
         "No compatible audio was found for this recording."
+    } else if error.contains("Matched audio needs a full download.") {
+        "This recording needs a full download. In Settings → Playback, choose Quality and apply it, then retry."
     } else if error.starts_with("Couldn't decode audio") || error == "Couldn't read matched audio."
     {
         "The recording could not be decoded or read."

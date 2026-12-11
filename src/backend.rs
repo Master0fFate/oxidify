@@ -1017,6 +1017,8 @@ impl Backend {
         reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().first().is_some_and(|url| {
                 crate::images::youtube_playlist_cover(url.as_str(), None).is_some()
+                    || (crate::local_playlists::spotify_cover_url(url.as_str())
+                        && !crate::local_playlists::spotify_cover_url(attempt.url().as_str()))
             }) {
                 attempt.stop()
             } else {

@@ -3537,7 +3537,7 @@ impl App {
             self.backend.api(ApiRequest::ImportSpotifyPlaylist {
                 id,
                 request,
-                by_link,
+                by_link: by_link || import.artwork_only,
             });
         }
         self.spotify_playlist_import = Some(import);
@@ -3877,10 +3877,17 @@ impl App {
                 return;
             }
         }
-        if playlist.tracks.iter().any(|track| track.selected.is_none()) && !self.offline {
-            self.find_local_playlist_matches(id);
-        } else if retrying {
+        if retrying {
             self.toast("Retrying artwork downloads");
+        } else if needs_spotify_art && playlist.spotify_source.is_some() && !self.offline {
+            self.toast("Couldn't read the source playlist. Use the original Spotify account or try Recordings → Find matches.");
+        } else if !self.offline
+            && playlist
+                .tracks
+                .iter()
+                .any(|track| track.spotify_art.is_none() && track.artwork_ids().next().is_none())
+        {
+            self.toast("For missing artwork, try Recordings → Find matches.");
         } else {
             self.toast("No artwork downloads to retry");
         }
