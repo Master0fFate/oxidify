@@ -187,7 +187,6 @@ impl PrefixBuf {
             return Ok(());
         }
         match probe::inspect(&self.data) {
-            probe::Inspect::Invalid => Err(permanent("Matched audio is not a playable format.")),
             probe::Inspect::MoovAtEnd
                 if !buffer.is_random_access()
                     || self.tail_scanned
@@ -199,6 +198,9 @@ impl PrefixBuf {
             }
             probe::Inspect::NeedMore if self.data.len() as u64 >= INITIAL_PREFIX => {
                 Err(needs_full_download())
+            }
+            probe::Inspect::Invalid if self.data.len() as u64 >= INITIAL_PREFIX => {
+                Err(permanent("Matched audio is not a playable format."))
             }
             _ => Ok(()),
         }
