@@ -3624,20 +3624,6 @@ impl App {
         if import.artwork_only {
             match result {
                 Ok(imported) => {
-                    let art: HashMap<_, _> = imported
-                        .tracks
-                        .iter()
-                        .filter_map(|track| {
-                            let id = track
-                                .id
-                                .as_deref()
-                                .filter(|id| crate::local_playlists::valid_spotify_id(id))?;
-                            let url = track
-                                .image(64)
-                                .filter(|url| crate::local_playlists::spotify_cover_url(url))?;
-                            Some((id, url))
-                        })
-                        .collect();
                     let Some(index) = import.replace.and_then(|id| self.local_playlist_index(id))
                     else {
                         return;
@@ -3646,25 +3632,17 @@ impl App {
                     if playlist.spotify_source.as_ref() != Some(&import.source) {
                         return;
                     }
-                    let mut updated = 0;
-                    for track in &mut playlist.tracks {
-                        if let Some(url) = track.spotify_id.as_deref().and_then(|id| art.get(id))
-                            && track.spotify_art.as_deref() != Some(*url)
-                        {
-                            track.spotify_art = Some((*url).to_owned());
-                            updated += 1;
-                        }
-                    }
+                    let updated = playlist.merge_spotify_art(&imported.tracks);
                     if updated > 0 {
                         self.write_local_playlists();
-                        self.toast(format!("Updated artwork for {updated} songs"));
+                        self.toast(format!("Updated artwork for {updated} songs. For missing artwork, try Recordings → Find matches."));
                     } else {
-                        self.toast("No new Spotify artwork available");
+                        self.toast("No new Spotify artwork. Try Recordings → Find matches.");
                     }
                 }
-                Err(error) => {
-                    self.toast_error(format!("Couldn't refresh Spotify artwork: {error}"))
-                }
+                Err(error) => self.toast_error(format!(
+                    "Couldn't refresh Spotify artwork: {error}. Try Recordings → Find matches."
+                )),
             }
             return;
         }
@@ -3840,14 +3818,14 @@ impl App {
             .tracks
             .iter()
             .flat_map(|track| track.artwork_ids())
-            .filter_map(crate::images::youtube_thumbnail_url)
-            .chain(playlist.tracks.iter().filter_map(|track| {
-                track
-                    .spotify_art
-                    .as_deref()
-                    .filter(|url| crate::local_playlists::spotify_cover_url(url))
-                    .map(str::to_owned)
-            }));
+            .filter_map(crate::images::youtube_thumbnail_url);
+        let spotify_art = playlist.tracks.iter().filter_map(|track| {
+            track
+                .spotify_art
+                .as_deref()
+                .filter(|url| crate::local_playlists::spotify_cover_url(url))
+                .map(str::to_owned)
+        });
         let playing = self.playing_context_uri_str().is_some_and(|uri| {
             uri.strip_prefix("local:playlist:")
                 .and_then(|value| value.parse().ok())
@@ -3861,17 +3839,19 @@ impl App {
                     .and_then(crate::images::youtube_thumbnail_url)
             })
             .flatten();
+        let spotify_retrying = self.backend.art().retry_failed(ctx, spotify_art);
         let retrying = self
             .backend
             .art()
-            .retry_failed(ctx, thumbnails.chain(current));
+            .retry_failed(ctx, thumbnails.chain(current))
+            || spotify_retrying;
         let needs_spotify_art = playlist.tracks.iter().any(|track| {
             track.spotify_id.is_some()
                 && track
                     .spotify_art
                     .as_deref()
                     .is_none_or(|url| !crate::local_playlists::spotify_cover_url(url))
-        }) || retrying;
+        }) || spotify_retrying;
         let source = playlist.spotify_source.clone();
         let name = playlist.name.clone();
         if needs_spotify_art

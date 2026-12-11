@@ -260,10 +260,15 @@ restores the playlist’s imported cover if available. YouTube imports can also
 use the first saved recording’s thumbnail. If there is no cover, Oxidify shows
 the default icon. Custom covers aren’t uploaded or changed by refreshing from Spotify.
 
-For a playlist you already imported, choose **More → Refresh artwork** to
-retry failed thumbnails and look for recordings for unmatched songs. It
-doesn't replace existing matches or change the song list. Use
-**Recordings** to review uncertain results.
+For a Spotify playlist you already imported, sign in through the same account's
+Spotify web import or developer app, then choose **More → Refresh artwork**.
+When song artwork is missing or a Spotify image failed, Oxidify reads the source
+playlist again and adds available artwork to matching local Spotify track IDs.
+It doesn't replace existing matches, change song order or remove local edits.
+It also retries failed thumbnails. If Spotify doesn't supply artwork, or the
+source can't be read, use **Recordings → Find matches** to look for recordings
+and their thumbnails; review uncertain results in **Recordings**. For other
+local playlists, **Refresh artwork** can also start the normal match search.
 
 Choose **Refresh from Spotify** (under **More**) to update an imported
 playlist while connected through the same account's Spotify developer app or

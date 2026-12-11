@@ -401,6 +401,27 @@ impl LocalPlaylist {
         Some((index.parse().ok()?, video))
     }
 
+    pub(crate) fn merge_spotify_art(&mut self, source: &[Track]) -> usize {
+        let art: HashMap<_, _> = source
+            .iter()
+            .filter_map(|track| {
+                let id = track.id.as_deref().filter(|id| valid_spotify_id(id))?;
+                let url = track.image(64).filter(|url| spotify_cover_url(url))?;
+                Some((id, url))
+            })
+            .collect();
+        let mut updated = 0;
+        for track in &mut self.tracks {
+            if let Some(url) = track.spotify_id.as_deref().and_then(|id| art.get(id))
+                && track.spotify_art.as_deref() != Some(*url)
+            {
+                track.spotify_art = Some((*url).to_owned());
+                updated += 1;
+            }
+        }
+        updated
+    }
+
     pub(crate) fn reuse_spotify_metadata(&mut self, previous: &[LocalPlaylistTrack]) {
         let mut known = HashMap::<&str, &LocalPlaylistTrack>::new();
         for track in previous {
