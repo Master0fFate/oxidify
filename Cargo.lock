@@ -4939,7 +4939,7 @@ dependencies = [
 
 [[package]]
 name = "oxidify"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
