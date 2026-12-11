@@ -707,6 +707,7 @@ impl PlaylistEntry {
             }),
             selected_direct: true,
             played_cover: None,
+            spotify_art: None,
         })
     }
 }

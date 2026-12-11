@@ -56,6 +56,8 @@ pub struct LocalPlaylistTrack {
     pub selected_direct: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub played_cover: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotify_art: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -63,11 +65,17 @@ pub struct LocalTrackMetadata {
     pub title: String,
     pub artist: Option<String>,
     pub duration_ms: Option<u32>,
+    pub spotify_art: Option<String>,
 }
 
 impl From<Track> for LocalTrackMetadata {
     fn from(track: Track) -> Self {
+        let spotify_art = track
+            .image(64)
+            .filter(|url| spotify_cover_url(url))
+            .map(str::to_owned);
         Self {
+            spotify_art,
             title: track.name,
             artist: track
                 .artists
@@ -225,6 +233,7 @@ fn exported_tracks(
             selected_direct: false,
             selected: None,
             played_cover: None,
+            spotify_art: None,
         });
     }
     Ok(tracks)
@@ -407,6 +416,9 @@ impl LocalPlaylist {
         for track in &mut self.tracks {
             if let Some(source) = track.spotify_id.as_deref().and_then(|id| known.get(id)) {
                 track.fill_metadata(&source.title, source.artist.as_deref(), source.duration_ms);
+                if track.spotify_art.is_none() {
+                    track.spotify_art.clone_from(&source.spotify_art);
+                }
             }
         }
     }
@@ -434,6 +446,9 @@ impl LocalPlaylist {
             let key = track.key();
             if let Some(old) = tracks.get_mut(&key).and_then(VecDeque::pop_front) {
                 track.fill_metadata(&old.title, old.artist.as_deref(), old.duration_ms);
+                if track.spotify_art.is_none() {
+                    track.spotify_art.clone_from(&old.spotify_art);
+                }
                 if !ambiguous.contains(&key) || !old.selected_direct {
                     track.selected.clone_from(&old.selected);
                     track.selected_direct = old.selected_direct;
@@ -450,9 +465,11 @@ pub(crate) fn spotify_cover_url(url: &str) -> bool {
         url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
-            && url
-                .host_str()
-                .is_some_and(|host| host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com"))
+            && url.host_str().is_some_and(|host| {
+                host.ends_with(".scdn.co")
+                    || host.ends_with(".spotifycdn.com")
+                    || host.ends_with(".spotifycdn.net")
+            })
     })
 }
 
@@ -463,6 +480,7 @@ impl From<Track> for LocalPlaylistTrack {
             title,
             artist,
             duration_ms,
+            spotify_art,
         } = track.into();
         Self {
             title,
@@ -472,6 +490,7 @@ impl From<Track> for LocalPlaylistTrack {
             selected: None,
             selected_direct: false,
             played_cover: None,
+            spotify_art,
         }
     }
 }
@@ -525,6 +544,13 @@ impl LocalPlaylistTrack {
     }
 
     pub(crate) fn apply_metadata(&mut self, metadata: &LocalTrackMetadata) {
+        if let Some(art) = metadata
+            .spotify_art
+            .as_deref()
+            .filter(|url| spotify_cover_url(url))
+        {
+            self.spotify_art = Some(art.to_owned());
+        }
         self.fill_metadata(
             &metadata.title,
             metadata.artist.as_deref(),
@@ -596,6 +622,7 @@ impl LocalPlaylistTrack {
                 selected_direct: false,
                 selected: None,
                 played_cover: None,
+                spotify_art: None,
             });
         }
         if line.contains("://") || line.starts_with("spotify:") {
@@ -622,6 +649,7 @@ impl LocalPlaylistTrack {
             selected_direct: false,
             selected: None,
             played_cover: None,
+            spotify_art: None,
         })
     }
 
@@ -778,6 +806,7 @@ mod tests {
                     spotify_id: Some("63g5hKbNqyO1aTnJfOwJzZ".into()),
                     duration_ms: Some(320_000),
                     played_cover: None,
+                    spotify_art: None,
                     selected_direct: false,
                     selected: Some(Candidate {
                         id: "FGBhQbmPwH8".into(),
@@ -794,6 +823,7 @@ mod tests {
                     selected_direct: false,
                     selected: None,
                     played_cover: None,
+                    spotify_art: None,
                 },
                 LocalPlaylistTrack {
                     title: String::new(),
@@ -803,6 +833,7 @@ mod tests {
                     selected_direct: false,
                     selected: None,
                     played_cover: None,
+                    spotify_art: None,
                 },
             ],
             spotify_source: None,

@@ -216,6 +216,7 @@ struct SpotifyPlaylistImport {
     source: SpotifyPlaylistSource,
     replace: Option<u64>,
     through_web: bool,
+    artwork_only: bool,
 }
 
 pub struct App {
@@ -3285,6 +3286,7 @@ impl App {
                     replace: None,
                     cover: None,
                     through_web,
+                    artwork_only: false,
                 });
             }
             PlaylistLink::YouTube { id, music } => {
@@ -3516,6 +3518,7 @@ impl App {
             replace,
             cover,
             through_web,
+            artwork_only: false,
         };
         self.dispatch_spotify_playlist_import(import);
     }
@@ -3618,6 +3621,53 @@ impl App {
         mut import: SpotifyPlaylistImport,
         result: Result<crate::web_player::ImportedPlaylist, String>,
     ) {
+        if import.artwork_only {
+            match result {
+                Ok(imported) => {
+                    let art: HashMap<_, _> = imported
+                        .tracks
+                        .iter()
+                        .filter_map(|track| {
+                            let id = track
+                                .id
+                                .as_deref()
+                                .filter(|id| crate::local_playlists::valid_spotify_id(id))?;
+                            let url = track
+                                .image(64)
+                                .filter(|url| crate::local_playlists::spotify_cover_url(url))?;
+                            Some((id, url))
+                        })
+                        .collect();
+                    let Some(index) = import.replace.and_then(|id| self.local_playlist_index(id))
+                    else {
+                        return;
+                    };
+                    let playlist = &mut self.settings.local_playlists[index];
+                    if playlist.spotify_source.as_ref() != Some(&import.source) {
+                        return;
+                    }
+                    let mut updated = 0;
+                    for track in &mut playlist.tracks {
+                        if let Some(url) = track.spotify_id.as_deref().and_then(|id| art.get(id))
+                            && track.spotify_art.as_deref() != Some(*url)
+                        {
+                            track.spotify_art = Some((*url).to_owned());
+                            updated += 1;
+                        }
+                    }
+                    if updated > 0 {
+                        self.write_local_playlists();
+                        self.toast(format!("Updated artwork for {updated} songs"));
+                    } else {
+                        self.toast("No new Spotify artwork available");
+                    }
+                }
+                Err(error) => {
+                    self.toast_error(format!("Couldn't refresh Spotify artwork: {error}"))
+                }
+            }
+            return;
+        }
         let request = import.request;
         let batch = self
             .playlist_link_import
@@ -3790,7 +3840,14 @@ impl App {
             .tracks
             .iter()
             .flat_map(|track| track.artwork_ids())
-            .filter_map(crate::images::youtube_thumbnail_url);
+            .filter_map(crate::images::youtube_thumbnail_url)
+            .chain(playlist.tracks.iter().filter_map(|track| {
+                track
+                    .spotify_art
+                    .as_deref()
+                    .filter(|url| crate::local_playlists::spotify_cover_url(url))
+                    .map(str::to_owned)
+            }));
         let playing = self.playing_context_uri_str().is_some_and(|uri| {
             uri.strip_prefix("local:playlist:")
                 .and_then(|value| value.parse().ok())
@@ -3808,6 +3865,38 @@ impl App {
             .backend
             .art()
             .retry_failed(ctx, thumbnails.chain(current));
+        let needs_spotify_art = playlist.tracks.iter().any(|track| {
+            track.spotify_id.is_some()
+                && track
+                    .spotify_art
+                    .as_deref()
+                    .is_none_or(|url| !crate::local_playlists::spotify_cover_url(url))
+        }) || retrying;
+        let source = playlist.spotify_source.clone();
+        let name = playlist.name.clone();
+        if needs_spotify_art
+            && !self.offline
+            && self.spotify_playlist_import.is_none()
+            && self.playlist_link_import.is_none()
+            && let Some(source) = source
+        {
+            let web = matches!(&self.spotify_web, WebSession::SignedIn { id, .. } if *id == source.account_id);
+            let api = self.is_connected() && self.user_id() == Some(source.account_id.as_str());
+            if web || (api && source.playlist_id != crate::local_playlists::LIKED_SONGS_ID) {
+                self.local_playlist_error = None;
+                self.dispatch_spotify_playlist_import(SpotifyPlaylistImport {
+                    request: next_view_revision(),
+                    name,
+                    cover: None,
+                    source,
+                    replace: Some(id),
+                    through_web: web,
+                    artwork_only: true,
+                });
+                self.toast("Refreshing Spotify artwork");
+                return;
+            }
+        }
         if playlist.tracks.iter().any(|track| track.selected.is_none()) && !self.offline {
             self.find_local_playlist_matches(id);
         } else if retrying {
@@ -11553,6 +11642,7 @@ mod tests {
                     spotify_id: Some("63g5hKbNqyO1aTnJfOwJzZ".into()),
                     duration_ms: None,
                     played_cover: None,
+                    spotify_art: None,
                     selected_direct: false,
                     selected: Some(crate::alternate::Candidate {
                         id: "FGBhQbmPwH8".into(),
@@ -11569,6 +11659,7 @@ mod tests {
                     selected_direct: false,
                     selected: None,
                     played_cover: None,
+                    spotify_art: None,
                 },
             ],
             spotify_source: None,

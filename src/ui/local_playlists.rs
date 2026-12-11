@@ -531,6 +531,7 @@ pub fn detail(app: &mut App, ui: &mut egui::Ui, id: u64) {
                         RowPlayback::Unavailable
                     },
                     editable,
+                    art: &art,
                     artwork: current_art
                         .as_ref()
                         .filter(|(row, _)| *row == index)
@@ -611,9 +612,16 @@ fn prefetch_detail_art(
         ui.ctx().request_repaint_after(remaining);
     } else if !state.dispatched {
         let url_at = |index: usize| {
-            current_art
-                .filter(|(row, _)| *row == index)
-                .map(|(_, url)| url.clone())
+            playlist.tracks[index]
+                .spotify_art
+                .as_deref()
+                .filter(|url| crate::local_playlists::spotify_cover_url(url))
+                .map(str::to_owned)
+                .or_else(|| {
+                    current_art
+                        .filter(|(row, _)| *row == index)
+                        .map(|(_, url)| url.clone())
+                })
                 .or_else(|| {
                     playlist.tracks[index]
                         .artwork_ids()
@@ -939,6 +947,7 @@ struct DetailRow<'a> {
     index: usize,
     playback: RowPlayback,
     editable: bool,
+    art: &'a crate::images::ArtLoader,
     artwork: Option<&'a str>,
     needs_review: bool,
     metadata_error: Option<&'static str>,
@@ -1031,20 +1040,25 @@ fn detail_row(ui: &mut egui::Ui, palette: &Palette, row: DetailRow<'_>, actions:
         );
     }
     if let Some(cover) = cover.filter(|&cover| ui.is_rect_visible(cover)) {
-        let saved_art = row
-            .artwork
-            .is_none()
-            .then(|| {
-                track
-                    .artwork_ids()
-                    .next()
-                    .and_then(crate::images::youtube_thumbnail_url)
-            })
-            .flatten();
-        widgets::paint_cover(
+        let mut saved_art = track
+            .artwork_ids()
+            .filter_map(crate::images::youtube_thumbnail_url);
+        let selected_art = saved_art.next();
+        let played_art = saved_art.next();
+        let spotify_art = track
+            .spotify_art
+            .as_deref()
+            .filter(|url| crate::local_playlists::spotify_cover_url(url));
+        widgets::paint_cover_from_after_failure(
             ui,
+            row.art,
             palette,
-            row.artwork.or(saved_art.as_deref()),
+            &[
+                spotify_art,
+                row.artwork,
+                selected_art.as_deref(),
+                played_art.as_deref(),
+            ],
             cover,
             4.0,
             Icon::Music,

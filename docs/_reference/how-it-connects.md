@@ -191,9 +191,12 @@ play on your device. [Using local playlists]({{ "/using-oxidify/" | relative_url
   played video ID for its image without selecting that video as a match.
   When a song or playlist is removed, Oxidify discards its thumbnails
   when no remaining playlist or current playback needs them.
-  **Refresh artwork** retries failed thumbnails for the playlist and runs
-  the normal match search for unmatched songs; it does not fetch the playlist
-  from Spotify again.
+  Imported Spotify songs retain available Spotify album artwork. **Refresh artwork**
+  retries failed images and, when Spotify artwork is missing or an image failed,
+  can read the source playlist again through the same signed-in account. It updates
+  artwork by Spotify track ID without replacing local edits, order or recordings.
+  When that route is unavailable, the normal match search can supply recording
+  thumbnails for unmatched songs.
   Alternate local audio,
   selected for Free or unconfirmed accounts and available in Settings, uses a
   native YouTube resolver and can also contact the Piped endpoint you chose.
