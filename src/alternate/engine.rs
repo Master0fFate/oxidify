@@ -31,6 +31,7 @@ use crate::util::uri_kind;
 const TICK: Duration = Duration::from_millis(50);
 const MAX_MISS_SKIPS: u32 = 16;
 const STARTUP_FORMATS_PER_LOOKUP: usize = 4;
+const STARTUP_FAILOVER_AFTER: Duration = Duration::from_secs(2);
 const SEEK_MATERIAL_MS: u32 = 50;
 const DEVICE_BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const DEVICE_BACKOFF_CAP: Duration = Duration::from_secs(8);
@@ -1983,7 +1984,7 @@ async fn resolve_and_stream(
     let result = if job.progressive {
         job.performance(resolved).await
     } else if let Some(stream) = resolved.selected() {
-        job.play(stream, resolved.provider.label())
+        job.play(stream, resolved.provider.label(), false)
             .await
             .map_err(|(_, error)| error)
     } else {
@@ -2026,18 +2027,28 @@ impl StreamJob<'_> {
     async fn performance(&self, mut resolved: StreamLookup) -> Result<(), FetchErr> {
         let mut tried = HashSet::new();
         let mut last_error = no_audio();
+        let mut retry: Option<(AudioStream, &'static str)> = None;
         for allow_fallback in [true, false] {
             let mut renew = false;
-            let streams = performance_streams(&resolved.streams)
+            let other_provider =
+                allow_fallback && self.lookup.has_other_stream_provider(resolved.provider);
+            let label = resolved.provider.label();
+            let streams: Vec<_> = performance_streams(&resolved.streams)
                 .into_iter()
                 .filter(|stream| tried.insert(stream.url.clone()))
-                .take(STARTUP_FORMATS_PER_LOOKUP);
-            for stream in streams {
-                match self.play(stream, resolved.provider.label()).await {
+                .take(STARTUP_FORMATS_PER_LOOKUP)
+                .collect();
+            let mut streams = streams.into_iter().peekable();
+            while let Some(stream) = streams.next() {
+                let other_route = other_provider || retry.is_some() || streams.peek().is_some();
+                match self.play(stream, label, other_route).await {
                     Ok(()) => return Ok(()),
                     Err((true, error) | (false, error @ FetchErr::Cancelled)) => return Err(error),
                     Err((false, error)) => {
                         renew |= matches!(error, FetchErr::Expired);
+                        if matches!(error, FetchErr::Transient(_, None)) && retry.is_none() {
+                            retry = Some((stream.clone(), label));
+                        }
                         last_error = error;
                     }
                 }
@@ -2058,10 +2069,21 @@ impl StreamJob<'_> {
                 }
             }
         }
+        if let Some((stream, label)) = retry {
+            return self
+                .play(&stream, label, false)
+                .await
+                .map_err(|(_, error)| error);
+        }
         Err(last_error)
     }
 
-    async fn play(&self, stream: &AudioStream, label: &str) -> Result<(), (bool, FetchErr)> {
+    async fn play(
+        &self,
+        stream: &AudioStream,
+        label: &str,
+        other_route: bool,
+    ) -> Result<(), (bool, FetchErr)> {
         let hint = FormatHint::from_labels(
             stream.format.as_deref(),
             stream.mime.as_deref(),
@@ -2114,6 +2136,8 @@ impl StreamJob<'_> {
                 FetchPolicy {
                     count_refresh_time_in_backoff: self.progressive,
                     progressive_start: self.progressive,
+                    startup_deadline: other_route
+                        .then(|| tokio::time::Instant::now() + STARTUP_FAILOVER_AFTER),
                     ..FetchPolicy::production()
                 },
                 Some(self.lookup),

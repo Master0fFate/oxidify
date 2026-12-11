@@ -338,8 +338,11 @@ librespot. It resolves Spotify track metadata to a third-party match. Native
 YouTube and optional Piped searches share one async HTTP client; the existing
 match score ranks their candidates together. By default, **Performance**
 prefers compatible 40–96 kbps direct HTTP audio from yt-dlp, racing Piped
-for URLs if configured. A failed startup URL can fall back to another
-format of the same recording before a single fresh lookup or another provider.
+for URLs if configured. When another format or provider is available,
+a stalled startup moves on instead of waiting for the normal transport
+stall timeout. A refused URL can trigger one fresh lookup after the other
+formats are tried. An ordinary transient failure can still retry if no
+alternative starts, and a server's `Retry-After` is honored.
 **Quality** prefers yt-dlp's
 [`bestaudio`](https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#format-selection)
 choice and uses the next highest-ranked compatible direct audio if that

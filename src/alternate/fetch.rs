@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, RETRY_AFTER};
+use tokio::time::Instant;
 
 use super::buffer::{ByteRange, DEMAND_WINDOW, MAX_BYTES, SharedAudio};
 use super::decode::FormatHint;
@@ -15,6 +16,7 @@ use super::streams::{AudioStream, select_audio_stream};
 
 pub const INITIAL_PREFIX: u64 = 512 * 1024;
 const FIRST_REQUEST: u64 = 64 * 1024;
+const STARTUP_MIN_PREFIX: usize = 4 * 1024;
 const COALESCE_GAP: u64 = 128 * 1024;
 /// Once playback can start, the rest of the file is pulled in windows this
 /// large, forward from the furthest filled byte, so the decoder never waits
@@ -35,6 +37,7 @@ pub struct FetchPolicy {
     pub max_refresh: u32,
     pub count_refresh_time_in_backoff: bool,
     pub progressive_start: bool,
+    pub startup_deadline: Option<Instant>,
 }
 
 impl FetchPolicy {
@@ -49,6 +52,7 @@ impl FetchPolicy {
             max_refresh: 6,
             count_refresh_time_in_backoff: false,
             progressive_start: false,
+            startup_deadline: None,
         }
     }
 
@@ -64,7 +68,25 @@ impl FetchPolicy {
             max_refresh: 4,
             count_refresh_time_in_backoff: false,
             progressive_start: false,
+            startup_deadline: None,
         }
+    }
+
+    fn after_ready(self, ready: bool) -> Self {
+        if ready {
+            Self {
+                startup_deadline: None,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    fn io_timeout(self, normal: Duration) -> Duration {
+        self.startup_deadline.map_or(normal, |limit| {
+            normal.min(limit.saturating_duration_since(Instant::now()))
+        })
     }
 }
 
@@ -158,19 +180,25 @@ struct PrefixBuf {
     data: Vec<u8>,
     ready: bool,
     tail_scanned: bool,
+    min_prefix: usize,
 }
 
 impl PrefixBuf {
-    fn new() -> Self {
+    fn new(policy: FetchPolicy) -> Self {
         Self {
             data: Vec::new(),
             ready: false,
             tail_scanned: false,
+            min_prefix: if policy.startup_deadline.is_some() {
+                STARTUP_MIN_PREFIX
+            } else {
+                0
+            },
         }
     }
 
     fn check_ready(&mut self, buffer: &SharedAudio) -> bool {
-        if !self.ready {
+        if !self.ready && self.data.len() >= self.min_prefix {
             let tail = if self.tail_scanned {
                 Vec::new()
             } else {
@@ -345,6 +373,7 @@ pub(super) async fn fetch_inner(
             return Err(permanent(message));
         }
         let first_end = FIRST_REQUEST - 1;
+        let policy = ctx.policy.after_ready(ctx.published);
         match request_range(
             ctx.http,
             &ctx.url,
@@ -353,21 +382,15 @@ pub(super) async fn fetch_inner(
             0,
             first_end,
             false,
-            ctx.policy,
+            policy,
         )
         .await
         {
             Ok(Outcome::Aborted) => continue,
             Ok(Outcome::Sequential(response)) => {
-                let mut prefix = PrefixBuf::new();
-                match stream_from_zero(
-                    response,
-                    ctx.buffer,
-                    Some(&mut prefix),
-                    on_ready,
-                    ctx.policy,
-                )
-                .await
+                let mut prefix = PrefixBuf::new(policy);
+                match stream_from_zero(response, ctx.buffer, Some(&mut prefix), on_ready, policy)
+                    .await
                 {
                     Ok(StreamDone::Complete) => {
                         return finish_complete_body(
@@ -384,7 +407,7 @@ pub(super) async fn fetch_inner(
                             ctx.buffer.fail("Couldn't read matched audio.");
                             return Err(permanent("Couldn't read matched audio."));
                         }
-                        ctx.retry_incomplete().await?;
+                        ctx.retry_incomplete(prefix.ready).await?;
                     }
                     Ok(StreamDone::Retarget) => continue,
                     Err(error) => ctx.on_request_err(error, prefix.ready).await?,
@@ -407,7 +430,7 @@ pub(super) async fn fetch_inner(
                     return Err(permanent("Matched audio is too large to play."));
                 }
                 ctx.buffer.enable_random_access(total).map_err(permanent)?;
-                let mut prefix = PrefixBuf::new();
+                let mut prefix = PrefixBuf::new(policy);
                 match stream_range(
                     response,
                     start,
@@ -416,7 +439,7 @@ pub(super) async fn fetch_inner(
                     Some(&mut prefix),
                     ByteRange::new(start, end_exclusive),
                     on_ready,
-                    ctx.policy,
+                    policy,
                 )
                 .await
                 {
@@ -500,7 +523,11 @@ impl FetchCtx<'_> {
         true
     }
 
-    async fn retry_incomplete(&mut self) -> Result<(), FetchErr> {
+    async fn retry_incomplete(&mut self, ready: bool) -> Result<(), FetchErr> {
+        self.published |= ready;
+        if !self.published && self.policy.startup_deadline.is_some() {
+            return Err(transient("Couldn't read matched audio."));
+        }
         if !self.note_progress() {
             self.no_progress = self.no_progress.saturating_add(1);
             if self.no_progress > self.policy.dishonest_retries {
@@ -519,6 +546,11 @@ impl FetchCtx<'_> {
         self.note_progress();
         self.failures = self.failures.saturating_add(1);
         if self.failures > self.policy.transient_retries {
+            if self.policy.progressive_start
+                && let Some(delay) = retry_after
+            {
+                backoff_wait(self.buffer, delay, false).await?;
+            }
             self.buffer.fail(message.clone());
             return Err(permanent(message));
         }
@@ -529,7 +561,9 @@ impl FetchCtx<'_> {
         self.published |= ready;
         if self.policy.progressive_start
             && !self.published
-            && matches!(error, FetchErr::Expired | FetchErr::Transient(_, None))
+            && (matches!(error, FetchErr::Expired)
+                || self.policy.startup_deadline.is_some()
+                    && matches!(error, FetchErr::Transient(_, None)))
         {
             return Err(error);
         }
@@ -537,7 +571,15 @@ impl FetchCtx<'_> {
             FetchErr::Cancelled => Err(FetchErr::Cancelled),
             FetchErr::Permanent(message) => Err(FetchErr::Permanent(message)),
             FetchErr::Transient(message, retry_after) => {
-                self.retry_transient(message, retry_after).await
+                let waited = Instant::now();
+                self.retry_transient(message, retry_after).await?;
+                if retry_after.is_some() {
+                    self.policy.startup_deadline = self
+                        .policy
+                        .startup_deadline
+                        .and_then(|deadline| deadline.checked_add(waited.elapsed()));
+                }
+                Ok(())
             }
             FetchErr::Expired => self.refresh_url().await,
         }
@@ -734,6 +776,7 @@ async fn range_followup(
             did_tail = true;
         }
         let end_inclusive = work.end.saturating_sub(1);
+        let policy = ctx.policy.after_ready(ctx.published || prefix.ready);
         match request_range(
             ctx.http,
             &ctx.url,
@@ -742,7 +785,7 @@ async fn range_followup(
             work.start,
             end_inclusive,
             true,
-            ctx.policy,
+            policy,
         )
         .await
         {
@@ -754,16 +797,10 @@ async fn range_followup(
                 {
                     return Err(needs_full_download());
                 }
-                match stream_from_zero(
-                    response,
-                    ctx.buffer,
-                    Some(&mut prefix),
-                    on_ready,
-                    ctx.policy,
-                )
-                .await
+                match stream_from_zero(response, ctx.buffer, Some(&mut prefix), on_ready, policy)
+                    .await
                 {
-                    Ok(StreamDone::Incomplete) => ctx.retry_incomplete().await?,
+                    Ok(StreamDone::Incomplete) => ctx.retry_incomplete(prefix.ready).await?,
                     Ok(_) => {
                         ctx.note_progress();
                     }
@@ -793,14 +830,14 @@ async fn range_followup(
                     Some(&mut prefix),
                     flight,
                     on_ready,
-                    ctx.policy,
+                    policy,
                 )
                 .await
                 {
                     Ok(StreamDone::Complete | StreamDone::Retarget) => {
                         ctx.note_progress();
                     }
-                    Ok(StreamDone::Incomplete) => ctx.retry_incomplete().await?,
+                    Ok(StreamDone::Incomplete) => ctx.retry_incomplete(prefix.ready).await?,
                     Err(error) => ctx.on_request_err(error, prefix.ready).await?,
                 }
             }
@@ -899,7 +936,10 @@ async fn request_range(
     }
     let request =
         build_request(http, url, headers, Some((start, end_inclusive))).map_err(permanent)?;
-    let execute = tokio::time::timeout(policy.header_timeout, http.execute(request));
+    let execute = tokio::time::timeout(
+        policy.io_timeout(policy.header_timeout),
+        http.execute(request),
+    );
     let response = if abortable {
         let flight = ByteRange::new(start, end_inclusive.saturating_add(1));
         tokio::select! {
@@ -957,12 +997,11 @@ async fn request_range(
         }
         StatusCode::TOO_MANY_REQUESTS => Err(FetchErr::Transient(
             "Matched audio host refused the request.".into(),
-            response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after)
-                .or_else(|| policy.progressive_start.then_some(Duration::ZERO)),
+            retry_after(&response).or_else(|| policy.progressive_start.then_some(Duration::ZERO)),
+        )),
+        StatusCode::SERVICE_UNAVAILABLE if policy.progressive_start => Err(FetchErr::Transient(
+            "Matched audio host refused the request.".into(),
+            retry_after(&response),
         )),
         StatusCode::REQUEST_TIMEOUT
         | StatusCode::SERVICE_UNAVAILABLE
@@ -973,6 +1012,15 @@ async fn request_range(
         }
         _ => Err(permanent("Matched audio host refused the request.")),
     }
+}
+
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(RETRY_AFTER)?
+        .to_str()
+        .ok()
+        .and_then(parse_retry_after)
 }
 
 fn parse_retry_after(raw: &str) -> Option<Duration> {
@@ -1090,8 +1138,11 @@ async fn stream_from_zero(
     let demand = buffer.current_demand();
     loop {
         let flight = ByteRange::new(offset, offset.saturating_add(DEMAND_WINDOW));
+        let timeout = policy
+            .after_ready(prefix.as_ref().is_some_and(|p| p.ready))
+            .io_timeout(policy.stall_timeout);
         let next = tokio::select! {
-            result = tokio::time::timeout(policy.stall_timeout, response.chunk()) => result,
+            result = tokio::time::timeout(timeout, response.chunk()) => result,
             _ = wait_buffer(buffer, || {
                 !buffer.is_open()
                     || (buffer.current_demand() != demand && should_retarget(buffer, flight))
@@ -1148,8 +1199,11 @@ async fn stream_range(
         if offset >= limit {
             return Ok(StreamDone::Complete);
         }
+        let timeout = policy
+            .after_ready(prefix.as_ref().is_some_and(|p| p.ready))
+            .io_timeout(policy.stall_timeout);
         let next = tokio::select! {
-            result = tokio::time::timeout(policy.stall_timeout, response.chunk()) => result,
+            result = tokio::time::timeout(timeout, response.chunk()) => result,
             _ = wait_retarget(buffer, flight) => {
                 return if buffer.is_cancelled() {
                     Err(FetchErr::Cancelled)

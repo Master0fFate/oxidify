@@ -97,6 +97,10 @@ pub trait MediaLookup: Send + Sync {
         self.streams(id)
     }
 
+    fn has_other_stream_provider(&self, _provider: ProviderKind) -> bool {
+        false
+    }
+
     fn startup_fallback(
         &self,
         _id: &str,
@@ -665,12 +669,7 @@ impl Resolver {
         previous: ProviderKind,
         renew: bool,
     ) -> Result<Option<StreamLookup>> {
-        let alternate = match previous {
-            ProviderKind::Piped => self.ytdlp.is_some(),
-            ProviderKind::YtDlpYoutube => self.piped.is_some(),
-            ProviderKind::NativeYoutube => self.ytdlp.is_some() || self.piped.is_some(),
-        };
-        if alternate {
+        if self.has_other_stream_provider(previous) {
             let resolved = self.resolve_youtube(id, Some(previous)).await?;
             self.remember_streams(id, &resolved);
             Ok(Some(resolved))
@@ -782,6 +781,14 @@ impl MediaLookup for Resolver {
                 .await
                 .map_err(|error| error.to_string())
         })
+    }
+
+    fn has_other_stream_provider(&self, provider: ProviderKind) -> bool {
+        match provider {
+            ProviderKind::Piped => self.ytdlp.is_some(),
+            ProviderKind::YtDlpYoutube => self.piped.is_some(),
+            ProviderKind::NativeYoutube => self.ytdlp.is_some() || self.piped.is_some(),
+        }
     }
 
     fn startup_fallback(
