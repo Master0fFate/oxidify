@@ -4,6 +4,8 @@ description: Where Oxidify keeps configuration, credentials, and caches, and wha
 nav_order: 0
 ---
 
+{% include discontinued.md %}
+
 ## Where things live
 
 Oxidify follows each platform's conventions. On Linux:

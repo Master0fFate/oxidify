@@ -1,5 +1,8 @@
 # Contributing to Oxidify
 
+> **Archived guidelines.** Development has ended. We no longer accept issues
+> or pull requests. The original process below is preserved for forks.
+
 Oxidify is deliberately small, native, and focused: a fast desktop player
 for the music in your Spotify account, with an optional alternate local
 playback mode for accounts that cannot use Spotify Connect. A contribution

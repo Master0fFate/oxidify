@@ -1,19 +1,25 @@
 ---
 layout: home
 title: Oxidify
-description: A fast, native desktop player for your Spotify library and imported playlists, for Linux, macOS, and Windows.
+description: Archived documentation for Oxidify, a discontinued native Rust music player.
 permalink: /
 hero:
   name: Oxidify
-  text: Your library, native and fast
-  tagline: Listen to imported playlists without connecting Spotify, or connect your account for library and playback controls. For Linux, macOS, and Windows.
+  text: Project discontinued
+  tagline: Oxidify is no longer maintained. The source, releases, and documentation remain available for reference. No compatibility or security updates are planned.
   actions:
     - theme: brand
-      text: Download
+      text: Unsupported downloads
       link: /download/
     - theme: alt
       text: What is Oxidify?
       link: /what-is-oxidify/
+    - theme: alt
+      text: Spotifast
+      link: https://github.com/crmne/spotifast
+    - theme: alt
+      text: ytm-rs
+      link: https://github.com/grapedjuice/ytm-rs
     - theme: alt
       text: GitHub
       link: https://github.com/Master0fFate/oxidify

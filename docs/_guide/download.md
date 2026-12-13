@@ -1,8 +1,10 @@
 ---
-title: Download
-description: Get Oxidify for macOS, Windows, or Linux, with install instructions for each.
+title: Downloads (unsupported)
+description: Unsupported Oxidify packages for macOS, Windows, and Linux, with historical installation instructions.
 nav_order: 1
 ---
+
+{% include discontinued.md %}
 
 {% assign v = site.oxidify_version %}
 {% assign releases = 'https://github.com/Master0fFate/oxidify/releases' %}
@@ -22,10 +24,10 @@ nav_order: 1
 <div class="download-intro">
   <div class="download-release">
     <img src="{{ '/assets/images/logo.svg' | relative_url }}" width="40" height="40" alt="">
-    <span>Release <strong>v{{ v }}</strong></span>
+    <span>Unsupported release <strong>v{{ v }}</strong></span>
   </div>
   <h1>Download Oxidify</h1>
-  <p>A native desktop player for your music library.</p>
+  <p>These packages receive no further fixes or technical support.</p>
 </div>
 
 <div class="download-platforms" role="group" aria-label="Download packages">
@@ -134,6 +136,8 @@ bundled `packaging/` directory. Runtime needs include ALSA, PulseAudio or
 PipeWire, Wayland or X11, WebKitGTK 4.1, GTK 3, and D-Bus.
 
 ## Update from Oxidify
+
+The updater checks GitHub for published releases. No further releases are planned. You can turn off automatic checks in Settings.
 
 In-app updates work with the Windows installer, direct macOS installs in
 `/Applications` or `~/Applications` that Oxidify can replace, and official Linux

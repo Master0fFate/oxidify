@@ -4,6 +4,8 @@ description: Playing music, managing your library and playlists, devices, the qu
 nav_order: 3
 ---
 
+{% include discontinued.md %}
+
 ## Playing music
 
 Playlist, album, artist, and podcast pages have play buttons. Cards show one
@@ -195,6 +197,11 @@ Music URL for the saved video, even if it won’t play in Oxidify. Click the
 URL to open it in your browser, or choose **Copy link**.
 Spotify track links pasted from **Your Library**
 show titles as Spotify returns them, without waiting for the recording search.
+If search retries are in progress, the count shows completed songs. Wait
+for the retries to finish before searching again. If playback sounds too
+fast, check **View recording** for a sped-up edit. Matching penalizes
+unrequested sped-up edits and leaves saved choices intact.
+
 If an older import still shows **Spotify track**, use
 **Recordings → Find matches** to retry. When Spotify supplies only the
 title, automatic selection needs an artist-channel signal or agreement

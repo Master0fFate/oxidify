@@ -4,6 +4,8 @@ description: Oxidify's independent Spotify grants, what is stored, and how API t
 nav_order: 1
 ---
 
+{% include discontinued.md %}
+
 ## Spotify sign-in and playback
 
 A personal Spotify app signs you into Oxidify and handles the supported

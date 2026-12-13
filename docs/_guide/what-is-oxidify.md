@@ -4,6 +4,8 @@ description: Why Oxidify exists, what it supports, and its current limitations.
 nav_order: 0
 ---
 
+{% include discontinued.md %}
+
 ## Why Oxidify
 
 The official Spotify client includes a browser engine and can use a
@@ -58,7 +60,7 @@ Oxidify deliberately has a limited scope:
   plan use alternate local audio for third-party matches. [How it connects]({{ '/how-it-connects/' | relative_url }}).
 - Spotify playback on this computer tops out at 320 kbps. Spotify protects its lossless streams
   with DRM that librespot does not support, and Oxidify will not circumvent
-  it. This can change if [lawful support lands upstream](https://github.com/librespot-org/librespot/issues/1583).
+  it. See the [upstream discussion](https://github.com/librespot-org/librespot/issues/1583).
 - Alternate playback does not support podcasts, and Spotify Lossless is not
   available through it either.
 - No video podcasts or social features.
@@ -66,26 +68,17 @@ Oxidify deliberately has a limited scope:
   and librespot. Optional web sign-in for playlist import uses separate
   Spotify web-player interfaces that can change or stop working without notice.
 
-If something misbehaves, [an issue](https://github.com/Master0fFate/oxidify/issues)
-should include the output of `oxidify -v`, what happened, and what you
-expected.
-
 ## Account safety
 
-We are not aware of a Spotify account being suspended for using Oxidify
-or another librespot player with Premium. Sign-in happens on Spotify's own
-pages, audio uses the quality included with Premium, DRM stays intact, and
-Oxidify does not rip tracks or block ads.
+We discontinued development in part to avoid potential conflicts with
+Spotify’s Terms of Service. Changing platform restrictions and the cost of
+maintaining integrations also contributed to the decision. Neither Spotify
+nor YouTube endorses Oxidify. Review the terms of each service before use.
 
-Reported suspensions usually involve modded apps that remove ads from free
-accounts, track ripping, or stream manipulation. Oxidify does none of
-those things, and its contribution rules prohibit them.
-
-Alternate local playback is different: it does not stream from Spotify at
-all, so Spotify's streaming terms do not describe it. Whether matching and
-playing third-party audio is acceptable under the terms of your account and
-of the services you point it at is your responsibility. Oxidify makes no
-promise that any provider approves of it.
+Sign-in and playback may stop working. If you stop using Oxidify, sign out
+of each connection, revoke app access in your account settings and check
+for [saved credentials]({{ '/settings-and-files/' | relative_url }}).
+Temporary sign-in profiles can remain after a crash or failed cleanup.
 
 ## Prior art
 

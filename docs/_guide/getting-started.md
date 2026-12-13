@@ -4,6 +4,8 @@ description: Install Oxidify, import a playlist or sign in, and get started with
 nav_order: 2
 ---
 
+{% include discontinued.md %}
+
 ## Install
 
 Get the installer or archive for your platform from the

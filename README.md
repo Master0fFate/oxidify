@@ -2,13 +2,36 @@
 
 # Oxidify
 
+> [!IMPORTANT]
+> ## Project status: Discontinued
+>
+> Oxidify is no longer under active development. We built it to explore
+> a lightweight native Rust client that combines a Spotify library with
+> alternative local audio playback.
+>
+> We decided to wind down Oxidify to avoid potential conflicts with
+> Spotify’s Terms of Service. Changing platform restrictions, the work
+> needed to maintain third-party integrations, and the availability of
+> established alternatives also informed this decision.
+>
+> The code and documentation remain public for learning, reference, and
+> community forks. Existing releases may stop working as services change.
+> No further updates, security fixes, or technical support are planned.
+>
+> ### Recommended alternatives
+>
+> - [Spotifast](https://github.com/crmne/spotifast) — Native Spotify client for Premium users.
+> - [ytm-rs](https://github.com/grapedjuice/ytm-rs) — Native YouTube Music client with Spotify playlist migration.
+>
+> Thank you to everyone who used Oxidify, tested it, and shared feedback.
+
 **Your library, native and fast.** A lightweight music player for your
 Spotify library, written in Rust with [egui](https://github.com/emilk/egui),
 playing music through [librespot](https://github.com/librespot-org/librespot).
 It runs on Linux, macOS, and Windows, starts in well under a second, and
 draws its interface natively with egui.
 
-**[Download Oxidify](https://master0ffate.github.io/oxidify/download/)** for
+**[Download unsupported releases](https://master0ffate.github.io/oxidify/download/)** for
 Linux, macOS, or Windows, with installation instructions and checksums.
 
 Oxidify is derived from
@@ -392,6 +415,16 @@ A connection that brings no new bytes through several retries in a row
 counts as failed. A terminal transport or decode failure stops the current
 track instead of skipping it.
 
+## Limitations of the final release
+
+If an imported song sounds too fast, check **View recording** for a speed
+edit. Automatic matching penalizes unrequested sped-up versions, but a
+saved selection stays in place until you change it. During a search,
+**Retrying YouTube searches** means Oxidify is retrying failed lookups.
+Playback, matching, sign-in, and artwork depend on external services.
+The in-app updater checks GitHub releases and cannot guarantee ongoing
+compatibility or security fixes.
+
 ## Account safety
 
 Oxidify is an unofficial client. Spotify playback through librespot requires
@@ -556,9 +589,8 @@ separates live and simulated checks.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull
-request. It describes the project's design principles, product boundaries,
-and the complete local checks that every change must pass.
+Development has ended. Forks can use [CONTRIBUTING.md](CONTRIBUTING.md)
+for the original design principles, product boundaries, and local checks.
 
 ## Provenance and legal
 

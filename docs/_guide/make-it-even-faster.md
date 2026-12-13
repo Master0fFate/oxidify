@@ -4,6 +4,8 @@ description: Set up the Client ID you need to sign in to Oxidify.
 nav_order: 4
 ---
 
+{% include discontinued.md %}
+
 ## What you need
 
 A Spotify app is a free registration that lets Oxidify ask Spotify to
