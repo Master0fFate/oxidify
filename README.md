@@ -417,6 +417,10 @@ track instead of skipping it.
 
 ## Limitations of the final release
 
+The v1.2.6 Linux x86_64 download requires glibc 2.43 or newer. On older
+systems, [build from source](docs/_guide/getting-started.md#build-from-source)
+using your distribution’s libraries.
+
 If an imported song sounds too fast, check **View recording** for a speed
 edit. Automatic matching penalizes unrequested sped-up versions, but a
 saved selection stays in place until you change it. During a search,

@@ -53,7 +53,7 @@ nav_order: 1
       <strong>Linux</strong><span>Archive · .tar.gz</span>
     </a>
     <div class="download-files">
-      <a class="download-file no-icon" href="{{ linux_x64 }}" aria-label="Download Linux x86_64 archive (.tar.gz)">x86_64</a>
+      <a class="download-file no-icon" href="{{ linux_x64 }}" aria-label="Download Linux x86_64 archive (.tar.gz), requires glibc 2.43 or newer">x86_64 · glibc 2.43+</a>
       <a class="download-file no-icon" href="{{ linux_arm64 }}" aria-label="Download Linux ARM64 archive (.tar.gz)">ARM64</a>
     </div>
   </div>
@@ -122,6 +122,10 @@ and do not include the JavaScript runtime.
 </div>
 
 ## Linux
+
+The v1.2.6 **x86_64** package requires glibc 2.43 or newer. Check with
+`getconf GNU_LIBC_VERSION`. On older systems, [build from source]({{ getting_started }}#build-from-source)
+using your distribution’s libraries. Avoid replacing the system C library manually.
 
 Unpack the archive under your home directory. You can link to `oxidify` from a
 folder on your PATH; keep the original extracted folder intact for in-app updates.
