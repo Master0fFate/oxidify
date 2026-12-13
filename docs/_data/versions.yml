@@ -1,7 +1,7 @@
-current: v1.2.5
+current: v1.2.6
 items:
-  - id: v1.2.5
-    title: v1.2.5 (latest)
+  - id: v1.2.6
+    title: v1.2.6 (final)
     url: download/
   - title: All releases
     url: https://github.com/Master0fFate/oxidify/releases

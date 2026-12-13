@@ -1,6 +1,6 @@
 title: Oxidify
-oxidify_version: "1.2.5"
-description: A fast, native music player for your Spotify library, for Linux, macOS, and Windows, written in Rust.
+oxidify_version: "1.2.6"
+description: Discontinued native music player for your Spotify library, for Linux, macOS, and Windows, written in Rust.
 lang: en-US
 url: https://master0ffate.github.io
 baseurl: /oxidify
@@ -54,7 +54,7 @@ jekyll_vitepress:
   llms:
     title: Oxidify
     description: >-
-      Documentation for Oxidify, a fast native music player for your Spotify
+      Archived documentation for Oxidify, a discontinued native music player for your Spotify
       library written in Rust with egui and librespot: one lightweight app for
       your whole library, local playback, alternate audio for accounts without
       Premium, and Spotify Connect on Linux, macOS, and Windows.
@@ -85,7 +85,7 @@ jekyll_vitepress:
     text: Last updated
     format: "%Y-%m-%d %H:%M"
   edit_link:
-    enabled: true
+    enabled: false
     pattern: "https://github.com/Master0fFate/oxidify/edit/main/docs/:path"
     text: Edit this page on GitHub
   github_star:
