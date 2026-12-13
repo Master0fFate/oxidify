@@ -93,3 +93,28 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5.0.1
+
+      - name: Verify the published archive notices
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for page in '' download/ getting-started/; do
+            for attempt in {1..10}; do
+              if curl --fail --silent --show-error --location --max-time 20 \
+                  "${SITE_URL%/}/${page}?revision=${GITHUB_SHA}" -o "$RUNNER_TEMP/page.html" &&
+                grep -Fq 'Project discontinued' "$RUNNER_TEMP/page.html" &&
+                grep -Fq 'github.com/crmne/spotifast' "$RUNNER_TEMP/page.html" &&
+                grep -Fq 'github.com/grapedjuice/ytm-rs' "$RUNNER_TEMP/page.html" &&
+                { [[ "$page" != download/ ]] || grep -Fq 'glibc 2.43' "$RUNNER_TEMP/page.html"; }; then
+                echo "Verified /${page}"
+                break
+              fi
+              if [[ "$attempt" == 10 ]]; then
+                echo "::error::Could not verify the archive notice on /${page}"
+                exit 1
+              fi
+              sleep 10
+            done
+          done
