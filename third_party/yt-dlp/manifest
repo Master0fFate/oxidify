@@ -1,15 +1,15 @@
 # Official yt-dlp provenance for Oxidify.
 # Vendor scripts download only from this pinned GitHub release.
 # Runtime never downloads yt-dlp.
-tag=2026.12.06
-version=2026.12.06
-base_url=https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06
+tag=2026.12.12
+version=2026.12.12
+base_url=https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12
 sha256sums=SHA2-256SUMS
 license=Unlicense
 # target upstream_name sha256
-asset=x86_64-pc-windows-msvc yt-dlp.exe ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5
-asset=aarch64-pc-windows-msvc yt-dlp_arm64.exe c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82
-asset=x86_64-unknown-linux-gnu yt-dlp_linux babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046
-asset=aarch64-unknown-linux-gnu yt-dlp_linux_aarch64 08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31
-asset=aarch64-apple-darwin yt-dlp_macos 4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417
-asset=x86_64-apple-darwin yt-dlp_macos 4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417
+asset=x86_64-pc-windows-msvc yt-dlp.exe 4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6
+asset=aarch64-pc-windows-msvc yt-dlp_arm64.exe 3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229
+asset=x86_64-unknown-linux-gnu yt-dlp_linux 57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a
+asset=aarch64-unknown-linux-gnu yt-dlp_linux_aarch64 13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a
+asset=aarch64-apple-darwin yt-dlp_macos 1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619
+asset=x86_64-apple-darwin yt-dlp_macos 1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619
