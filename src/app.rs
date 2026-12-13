@@ -408,7 +408,7 @@ pub struct App {
     local_playlist_playback_revision: Option<(u64, u64)>,
     pub(crate) local_playlist_error: Option<String>,
     pub(crate) local_playlist_matching: HashSet<u64>,
-    pub(crate) local_playlist_progress: Option<(usize, usize)>,
+    pub(crate) local_playlist_progress: Option<(usize, usize, bool)>,
     pub(crate) local_playlist_failed: HashMap<u64, Vec<usize>>,
     pub(crate) local_playlist_metadata_failed:
         HashMap<u64, HashMap<usize, LocalTrackLookupFailure>>,
@@ -1877,11 +1877,12 @@ impl App {
                 }
                 Event::LocalPlaylistMatchesProgress {
                     playlist,
+                    retrying,
                     done,
                     total,
                 } => {
                     if self.local_playlist_matching.contains(&playlist) {
-                        self.local_playlist_progress = Some((done, total));
+                        self.local_playlist_progress = Some((done, total, retrying));
                     }
                 }
                 Event::LocalPlaylistMatches { playlist, tracks } => {
@@ -3990,7 +3991,7 @@ impl App {
             return;
         }
         self.local_playlist_matching.insert(id);
-        self.local_playlist_progress = Some((0, tracks.len()));
+        self.local_playlist_progress = Some((0, tracks.len(), false));
         self.backend.send(Command::FindLocalPlaylistMatches {
             playlist: id,
             tracks,

@@ -160,7 +160,13 @@ fn score_candidate(query: &TrackQuery, normalized: &NormalizedQuery, candidate: 
         .collect();
     let cand_title = normalize_keeping(&candidate.title, Some(&keep));
     let cand_uploader = normalize_text(&candidate.uploader);
-    let title_score = token_jaccard(&normalized.title, &cand_title);
+    // Jaccard ignores single-letter words. An exact song title such
+    // as "X" must still count, even when there are no longer tokens.
+    let title_score = if normalized.title == cand_title {
+        1.0
+    } else {
+        token_jaccard(&normalized.title, &cand_title)
+    };
     let artist_score = artist_match(normalized, &cand_title, &cand_uploader);
     let duration_score = duration_match(query.duration_ms, candidate.duration_ms);
     let penalty = mismatch_penalty(&normalized.title, &candidate.title, &candidate.uploader);
@@ -228,6 +234,22 @@ fn mismatch_penalty(query_title: &str, raw_title: &str, raw_uploader: &str) -> f
         raw_uploader.to_lowercase()
     );
     let mut penalty = 0.0;
+    // Keep speed edits available for manual review, but do not mistake
+    // them for the original even when the channel and duration match.
+    fn sped_up(title: &str) -> bool {
+        let words = strip_punctuation(title);
+        let mut previous = "";
+        for word in words.split_whitespace() {
+            if word == "spedup" || (previous == "sped" && word == "up") {
+                return true;
+            }
+            previous = word;
+        }
+        false
+    }
+    if sped_up(&raw_title.to_lowercase()) && !sped_up(query_title) {
+        penalty += 0.45;
+    }
     penalty += tag_penalty(query_title, &hay, &["karaoke"], 0.45);
     penalty += tag_penalty(query_title, &hay, &["nightcore"], 0.45);
     penalty += tag_penalty(query_title, &hay, &["cover"], 0.38);
@@ -432,6 +454,30 @@ mod tests {
         let ranked = rank_candidates(&q, &candidates, 0.55).unwrap();
         assert!(ranked.score > 0.75, "score was {}", ranked.score);
         assert_eq!(ranked.candidate.id, "aaaaaaaaaaa");
+    }
+
+    #[test]
+    fn single_letter_titles_can_match_without_matching_every_other_letter() {
+        let q = query("X", &["Artist"], 180_000);
+        let x = cand("bbbbbbbbbbb", "X", "Artist - Topic", 180_000);
+        let y = cand("aaaaaaaaaaa", "Y", "Artist - Topic", 180_000);
+        assert!(rank_candidates(&q, std::slice::from_ref(&y), 0.55).is_none());
+        assert_eq!(
+            rank_candidates(&q, &[y, x], 0.55).unwrap().candidate.id,
+            "bbbbbbbbbbb"
+        );
+    }
+
+    #[test]
+    fn speed_edits_require_an_explicit_request() {
+        let original = query("Blinding Lights", &["The Weeknd"], 200_000);
+        for label in ["Sped Up", "Sped-Up", "SpedUp"] {
+            let title = format!("Blinding Lights ({label})");
+            let edits = [cand("aaaaaaaaaaa", &title, "The Weeknd - Topic", 200_000)];
+            assert!(rank_candidates(&original, &edits, 0.55).is_none());
+            let requested = query(&title, &["The Weeknd"], 200_000);
+            assert!(rank_candidates(&requested, &edits, 0.55).is_some());
+        }
     }
 
     #[test]

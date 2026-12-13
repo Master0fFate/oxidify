@@ -720,6 +720,7 @@ pub enum Event {
     },
     LocalPlaylistMatchesProgress {
         playlist: u64,
+        retrying: bool,
         done: usize,
         total: usize,
     },

@@ -989,7 +989,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 }
                 if surface == "local-playlists-matching" {
                     app.local_playlist_matching.insert(1);
-                    app.local_playlist_progress = Some((1, 4));
+                    app.local_playlist_progress = Some((1, 4, false));
                 }
                 app.local_playlist_candidates.insert(
                     1,

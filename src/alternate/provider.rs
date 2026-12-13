@@ -548,18 +548,31 @@ impl Resolver {
 
         let race =
             collect_search_results(&mut tasks, query, min_score.max(STRONG_MATCH_SCORE)).await;
+        self.finish_search(query, min_score, &search_text, cache_key, race)
+            .await
+    }
+
+    async fn finish_search(
+        &self,
+        query: &TrackQuery,
+        min_score: f32,
+        search_text: &str,
+        cache_key: String,
+        race: SearchRace,
+    ) -> Result<Vec<Candidate>> {
         let mut candidates = race.candidates;
         let mut answered = race.answered;
         let mut complete = race.complete;
 
-        if race.native_rate_limited {
+        // Respect a native rate limit without throwing away a usable
+        // result already returned by the configured Piped provider.
+        let needs_fallback = rank_candidates(query, &candidates, min_score).is_none();
+        if race.native_rate_limited && needs_fallback {
             return Err(anyhow!("YouTube search rate limited"));
         }
 
-        if rank_candidates(query, &candidates, min_score).is_none()
-            && let Some(ytdlp) = &self.ytdlp
-        {
-            match tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.search(&search_text)).await {
+        if needs_fallback && let Some(ytdlp) = &self.ytdlp {
+            match tokio::time::timeout(YTDLP_FALLBACK_TIMEOUT, ytdlp.search(search_text)).await {
                 Ok(Ok(items)) => {
                     answered = true;
                     candidates.extend(items);
@@ -1426,6 +1439,48 @@ mod tests {
         assert!(ProviderKind::NativeYoutube.label().starts_with("YouTube"));
         assert!(ProviderKind::Piped.label().starts_with("Piped"));
         assert!(ProviderKind::YtDlpYoutube.label().starts_with("yt-dlp"));
+    }
+
+    #[tokio::test]
+    async fn native_rate_limit_preserves_usable_piped_results_only() {
+        let resolver = Resolver::for_test(None, Duration::ZERO);
+        let query = TrackQuery {
+            title: "Song".into(),
+            artists: vec!["Artist".into()],
+            duration_ms: Some(1000),
+        };
+        let race = |candidates| SearchRace {
+            candidates,
+            answered: true,
+            complete: false,
+            native_rate_limited: true,
+        };
+        let results = vec![candidate("aaaaaaaaaaa")];
+        assert_eq!(
+            resolver
+                .finish_search(
+                    &query,
+                    0.55,
+                    "Artist Song",
+                    search_key(&query),
+                    race(results.clone())
+                )
+                .await
+                .unwrap(),
+            results
+        );
+        assert!(
+            resolver
+                .finish_search(
+                    &query,
+                    0.55,
+                    "Artist Song",
+                    search_key(&query),
+                    race(vec![])
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

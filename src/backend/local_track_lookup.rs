@@ -146,6 +146,13 @@ impl LocalTrackLookup {
             .collect();
         for pass in 0..LOCAL_MATCH_PASSES {
             if pass > 0 {
+                let _ = events.send(Event::LocalPlaylistMatchesProgress {
+                    playlist,
+                    done: replies.len(),
+                    total,
+                    retrying: true,
+                });
+                waker.wake();
                 tokio::time::sleep(Duration::from_secs(3 * u64::from(pass))).await;
             }
             let mut tasks = tokio::task::JoinSet::new();
@@ -234,6 +241,7 @@ impl LocalTrackLookup {
                         playlist,
                         done: replies.len(),
                         total,
+                        retrying: pass > 0,
                     });
                     waker.wake();
                 }
@@ -268,7 +276,7 @@ impl LocalTrackLookup {
         });
         if refused > 0 && resolver.is_some() {
             let _ = events.send(Event::Error(format!(
-                "YouTube was busy: {refused} song{} couldn’t be searched. Choose Find matches again in a minute.",
+                "YouTube search failed for {refused} song{}. Check your connection and try Find matches again in a minute.",
                 if refused == 1 { "" } else { "s" }
             )));
         }

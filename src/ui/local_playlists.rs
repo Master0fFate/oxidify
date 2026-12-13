@@ -2398,17 +2398,22 @@ fn saved_playlists(app: &mut App, ui: &mut egui::Ui, scroll: egui::ScrollArea, p
     managed_tracks(app, ui, scroll, panel, id);
 }
 
-fn match_progress(ui: &mut egui::Ui, palette: &Palette, progress: Option<(usize, usize)>) {
+fn match_progress(ui: &mut egui::Ui, palette: &Palette, progress: Option<(usize, usize, bool)>) {
     ui.horizontal_wrapped(|ui| {
         theme::spinner(ui, 16.0, palette.accent);
         match progress {
-            Some((done, total)) => {
+            Some((done, total, true)) => secondary(
+                ui,
+                palette,
+                format!("Retrying YouTube searches… {done} of {total} complete"),
+            ),
+            Some((done, total, false)) => {
                 secondary(ui, palette, format!("Finding matches… {done} of {total}"))
             }
             None => secondary(ui, palette, "Finding matches…"),
         }
     });
-    if let Some((done, total)) = progress.filter(|&(_, total)| total != 0) {
+    if let Some((done, total, _)) = progress.filter(|&(_, total, _)| total != 0) {
         ui.add(
             egui::ProgressBar::new(done as f32 / total as f32)
                 .desired_height(4.0)
