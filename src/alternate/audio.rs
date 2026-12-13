@@ -9,8 +9,6 @@ use std::time::Duration;
 
 use super::decode::{DecodeHandle, DecodeStatus, PcmSource};
 
-const PCM_STALL: Duration = Duration::from_millis(750);
-
 /// Whole frames run through the equalizer at a time.
 const EQ_BLOCK: usize = 256;
 
@@ -216,6 +214,22 @@ pub struct DirectRodioOutput {
     eq: crate::eq::SharedEq,
 }
 
+// Appending to a stopped rodio Player waits for the audio callback to
+// drain the old queue. A suspended device may never call back.
+fn replace_player(
+    sink: &mut rodio::Player,
+    mixer: &rodio::mixer::Mixer,
+    volume: f32,
+    paused: bool,
+) {
+    sink.stop();
+    *sink = rodio::Player::connect_new(mixer);
+    sink.set_volume(volume);
+    if paused {
+        sink.pause();
+    }
+}
+
 impl DirectRodioOutput {
     pub fn open(eq: crate::eq::SharedEq) -> Result<Self> {
         let lost = Arc::new(AtomicBool::new(false));
@@ -247,22 +261,20 @@ impl DirectRodioOutput {
 
 impl AudioOutput for DirectRodioOutput {
     fn play_bytes(&mut self, bytes: Vec<u8>, start_ms: u32) -> Result<PlayInfo> {
-        self.sink.stop();
+        replace_player(&mut self.sink, self.stream.mixer(), self.volume, false);
         if let Some(decode) = self.decode.take() {
             decode.stop();
         }
         let cursor = Cursor::new(bytes);
-        let decoder = rodio::Decoder::new(cursor).map_err(|error| anyhow!("{error}"))?;
+        let mut decoder = rodio::Decoder::new(cursor).map_err(|error| anyhow!("{error}"))?;
         let duration_ms = decoder
             .total_duration()
             .map(|duration| duration.as_millis() as u32);
+        if start_ms > 0 {
+            decoder.try_seek(Duration::from_millis(u64::from(start_ms)))?;
+        }
         self.sink
             .append(Equalized::new(decoder, Arc::clone(&self.eq)));
-        if start_ms > 0 {
-            let _ = self
-                .sink
-                .try_seek(Duration::from_millis(u64::from(start_ms)));
-        }
         self.sink.play();
         Ok(PlayInfo { duration_ms })
     }
@@ -273,19 +285,13 @@ impl AudioOutput for DirectRodioOutput {
         decode: DecodeHandle,
         paused: bool,
     ) -> Result<PlayInfo> {
-        self.sink.stop();
+        replace_player(&mut self.sink, self.stream.mixer(), self.volume, paused);
         if let Some(old) = self.decode.take() {
             old.stop();
         }
         self.decode = Some(decode);
-        if paused {
-            self.sink.pause();
-        }
         self.sink
             .append(Equalized::new(source, Arc::clone(&self.eq)));
-        if !paused {
-            self.sink.play();
-        }
         Ok(PlayInfo { duration_ms: None })
     }
 
@@ -334,7 +340,7 @@ impl AudioOutput for DirectRodioOutput {
                 DecodeStatus::Cancelled => return OutputStatus::Ended,
                 DecodeStatus::Ended if self.sink.empty() => return OutputStatus::Ended,
                 DecodeStatus::Ended | DecodeStatus::Running | DecodeStatus::Starting => {
-                    if !self.sink.is_paused() && decode.starved(PCM_STALL) {
+                    if !self.sink.is_paused() && decode.starved() {
                         return OutputStatus::Buffering;
                     }
                     return OutputStatus::Playing;
@@ -578,6 +584,27 @@ pub fn volume_f32(volume: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_tracks_does_not_wait_for_a_suspended_device() {
+        let (mixer, _undrained) = rodio::mixer::mixer(
+            rodio::ChannelCount::MIN,
+            rodio::SampleRate::new(8000).unwrap(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut player = rodio::Player::connect_new(&mixer);
+            player.append(rodio::Decoder::new(Cursor::new(tiny_wav())).unwrap());
+            replace_player(&mut player, &mixer, 0.25, true);
+            player.append(rodio::Decoder::new(Cursor::new(tiny_wav())).unwrap());
+            tx.send((player.is_paused(), player.volume(), player.len()))
+                .unwrap();
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            (true, 0.25, 1)
+        );
+    }
 
     #[test]
     fn null_output_needs_no_hardware() {

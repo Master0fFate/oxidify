@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, O
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use rodio::{Source, source::SeekError};
 use symphonia::core::{
@@ -104,7 +106,9 @@ struct DecodeState {
     ended_epoch: AtomicU64,
     target_ms: AtomicU32,
     error: Mutex<Option<String>>,
-    last_pcm: Mutex<Instant>,
+    // The consumer knows when it is inserting silence. A full queue
+    // can keep the producer idle for seconds while audio is playing.
+    underrun: AtomicBool,
     /// Fires once the headers are read, so the engine can start the
     /// output at once instead of on its next tick.
     format_ready: Arc<Notify>,
@@ -122,29 +126,14 @@ impl DecodeState {
             ended_epoch: AtomicU64::new(0),
             target_ms: AtomicU32::new(start_ms),
             error: Mutex::new(None),
-            last_pcm: Mutex::new(Instant::now()),
+            underrun: AtomicBool::new(true),
             format_ready: Arc::new(Notify::new()),
         }
-    }
-
-    fn note_pcm(&self) {
-        *self.last_pcm.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
-    }
-
-    fn starved(&self, timeout: Duration) -> bool {
-        matches!(self.phase.load(Ordering::SeqCst), PHASE_START | PHASE_RUN)
-            && self
-                .last_pcm
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .elapsed()
-                > timeout
     }
 
     fn set_format(&self, channels: u16, sample_rate: u32) {
         self.channels.store(channels.max(1), Ordering::SeqCst);
         self.sample_rate.store(sample_rate.max(1), Ordering::SeqCst);
-        self.note_pcm();
         let phase = self.phase.load(Ordering::SeqCst);
         if phase == PHASE_START || phase == PHASE_ENDED {
             self.phase.store(PHASE_RUN, Ordering::SeqCst);
@@ -273,8 +262,11 @@ impl DecodeHandle {
         self.state.error()
     }
 
-    pub fn starved(&self, timeout: Duration) -> bool {
-        self.state.starved(timeout)
+    pub fn starved(&self) -> bool {
+        matches!(
+            self.status(),
+            DecodeStatus::Starting | DecodeStatus::Running
+        ) && self.state.underrun.load(Ordering::Relaxed)
     }
 
     /// Wakes once the decoder has read the headers and `format()` answers.
@@ -363,10 +355,12 @@ impl PcmSource {
                     }
                     let spent = std::mem::replace(&mut self.buf, chunk.samples);
                     let _ = self.spent.try_send(spent);
+                    self.state.underrun.store(false, Ordering::Relaxed);
                     self.buf_epoch = chunk.epoch;
                     self.idx = 0;
                 }
                 Err(TryRecvError::Empty) => {
+                    self.state.underrun.store(true, Ordering::Relaxed);
                     return match self.state.phase.load(Ordering::SeqCst) {
                         PHASE_ENDED if self.state.ended_epoch.load(Ordering::SeqCst) == epoch => {
                             None
@@ -935,10 +929,7 @@ fn send_chunk(
             });
         }
         match pcm_tx.try_send(pending) {
-            Ok(()) => {
-                state.note_pcm();
-                return Ok(());
-            }
+            Ok(()) => return Ok(()),
             Err(mpsc::TrySendError::Full(returned)) => {
                 pending = returned;
                 thread::sleep(Duration::from_millis(5));
@@ -1599,13 +1590,33 @@ mod tests {
     }
 
     #[test]
+    fn buffering_follows_the_output_queue_instead_of_producer_activity() {
+        let audio = SharedAudio::new(None).unwrap();
+        let hint = FormatHint::from_labels(Some("wav"), Some("audio/wav"), None);
+        let (mut pcm, handle) = spawn_decoder(audio.clone(), hint, 0).unwrap();
+        let wav = tiny_wav(80_000);
+        audio.append(&wav[..80_000]).unwrap();
+        assert!(wait_nonzero_sample(&mut pcm, Duration::from_secs(3)));
+        assert!(!handle.starved());
+        // Consume everything available while the download is stalled.
+        for _ in 0..80_000 {
+            let _ = pcm.next();
+        }
+        assert!(handle.starved());
+        audio.append(&wav[80_000..]).unwrap();
+        assert!(wait_nonzero_sample(&mut pcm, Duration::from_secs(3)));
+        assert!(!handle.starved());
+        handle.stop();
+    }
+
+    #[test]
     fn blocked_decoder_is_starved_not_healthy() {
         let audio = SharedAudio::new(None).unwrap();
         let hint = FormatHint::from_labels(Some("mp3"), Some("audio/mpeg"), None);
         let (_pcm, handle) = spawn_decoder(audio, hint, 0).unwrap();
         thread::sleep(Duration::from_millis(40));
         assert!(
-            handle.starved(Duration::from_millis(10)),
+            handle.starved(),
             "a decoder with no bytes must not look healthy"
         );
         assert_ne!(handle.status(), DecodeStatus::Failed);
